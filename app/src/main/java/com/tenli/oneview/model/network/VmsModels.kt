@@ -213,7 +213,8 @@ data class VideoModel(
     val duration: Double? = null,
     val displayTime: String = "",
     val displayDateTime: String = "",
-    val epochMillis: Long = 0L
+    val epochMillis: Long = 0L,
+    val streamChannel: String? = null // 'main' | 'sub'
 )
 
 data class ReportLinkModel(

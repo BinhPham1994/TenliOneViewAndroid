@@ -31,6 +31,8 @@ data class FaceData(
     val profileUUID: String? = null,
     @SerializedName("ProfileUUID")
     val profileUUIDUpper: String? = null,
+    @SerializedName("profile_uuid")
+    val profileUUIDSnake: String? = null,
     val name: String? = null,
     val isStranger: Boolean? = null,
     val groupId: String? = null,
@@ -124,6 +126,8 @@ data class EventDataDetail(
     val profileUUID: String? = null,
     @SerializedName("ProfileUUID")
     val profileUUIDUpper: String? = null,
+    @SerializedName("profile_uuid")
+    val profileUUIDSnake: String? = null,
     val faceCrop: String? = null,
     @SerializedName("face_crop_image")
     val faceCropImageSnake: String? = null,
@@ -150,6 +154,8 @@ data class EventDataDetail(
     val similarity: Double = 0.0,
     val containerId: String? = null,
     val cameraUUID: String? = null,
+    @SerializedName("cameraUuid")
+    val cameraUuidCamel: String? = null,
     @SerializedName("camerauuid")
     val cameraUuidLower: String? = null,
     val cameraName: String? = null,
@@ -196,6 +202,12 @@ data class EventData(
     val isViolation: Boolean? = null,
     val groupId: String? = null,
     val groupColor: String? = null,
+    val profileId: Int? = null,
+    val profileUUID: String? = null,
+    @SerializedName("ProfileUUID")
+    val profileUUIDUpper: String? = null,
+    @SerializedName("profile_uuid")
+    val profileUUIDSnake: String? = null,
     val data: EventDataDetail? = null
 )
 

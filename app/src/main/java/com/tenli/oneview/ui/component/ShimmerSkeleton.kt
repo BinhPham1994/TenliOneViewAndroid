@@ -42,13 +42,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.tenli.oneview.ui.theme.Slate100
-import com.tenli.oneview.ui.theme.Slate200
+import com.tenli.oneview.ui.theme.SurfaceDark
+import com.tenli.oneview.ui.theme.SurfaceLight
+import com.tenli.oneview.ui.theme.SurfaceSubtleDark
+import com.tenli.oneview.ui.theme.SurfaceVariant
 import com.tenli.oneview.ui.theme.appColors
 import com.tenli.oneview.ui.theme.spacing
 
-private val ShimmerDarkBase = Color(0xFF1E2B42)
-private val ShimmerDarkHighlight = Color(0xFF2B3B56)
+private val ShimmerDarkInnerHighlight = Color(0xFF314059)
 private val ListSkeletonThumbBaseWidth = 156.dp
 private const val SKELETON_ASPECT_RATIO = 16f / 9f
 
@@ -90,13 +91,28 @@ fun rememberShimmerProgressState(enabled: Boolean = true): State<Float> {
 /**
  * Vẽ hiệu ứng shimmer hoàn toàn trong pha draw (`drawWithCache`) —
  * cache Brush 1 lần theo kích thước/theme, 0 cấp phát đối tượng và 0 recomposition trên mỗi frame 60/120fps.
+ *
+ * @param isSurfaceCard true khi khối skeleton đứng trực tiếp trên `pageBg` (thẻ sự kiện Trang chủ, chip lọc),
+ *                      dùng nền `SurfaceLight` (trắng) / `SurfaceDark` đồng bộ với thẻ thật;
+ *                      false khi là phần tử con nằm bên trong một thẻ `colors.surface`.
  */
 fun Modifier.shimmerBackground(
     progressState: State<Float>,
-    isDark: Boolean
+    isDark: Boolean,
+    isSurfaceCard: Boolean = false
 ): Modifier = drawWithCache {
-    val baseColor = if (isDark) ShimmerDarkBase else Slate200
-    val highlightColor = if (isDark) ShimmerDarkHighlight else Slate100
+    val baseColor = when {
+        isSurfaceCard && isDark -> SurfaceDark
+        isSurfaceCard -> SurfaceLight
+        isDark -> SurfaceSubtleDark
+        else -> SurfaceVariant
+    }
+    val highlightColor = when {
+        isSurfaceCard && isDark -> SurfaceSubtleDark
+        isSurfaceCard -> SurfaceVariant
+        isDark -> ShimmerDarkInnerHighlight
+        else -> SurfaceLight
+    }
     val bandWidth = maxOf(size.width * 0.6f, 380f)
     val tiltY = minOf(size.height * 0.45f, bandWidth * 0.47f)
     val skewLeft = if (bandWidth > 0f) size.height * (tiltY / bandWidth) else 0f
@@ -126,12 +142,22 @@ fun Modifier.shimmerBackground(
  * Brush ánh sáng quét ngang nhẹ nhàng cho trạng thái Skeleton Loading (tự đổi màu theo Light/Dark).
  */
 @Composable
-fun rememberShimmerBrush(): Brush {
+fun rememberShimmerBrush(isSurfaceCard: Boolean = false): Brush {
     val isDark = MaterialTheme.appColors.isDark
     val progress by rememberShimmerProgressState()
-    val baseColor = if (isDark) ShimmerDarkBase else Slate200
+    val baseColor = when {
+        isSurfaceCard && isDark -> SurfaceDark
+        isSurfaceCard -> SurfaceLight
+        isDark -> SurfaceSubtleDark
+        else -> SurfaceVariant
+    }
     if (progress < 0f) return SolidColor(baseColor)
-    val highlightColor = if (isDark) ShimmerDarkHighlight else Slate100
+    val highlightColor = when {
+        isSurfaceCard && isDark -> SurfaceSubtleDark
+        isSurfaceCard -> SurfaceVariant
+        isDark -> ShimmerDarkInnerHighlight
+        else -> SurfaceLight
+    }
     val startX = (-0.6f + progress * 2.2f) * 900f
     return Brush.linearGradient(
         colors = listOf(baseColor, highlightColor, baseColor),
@@ -316,21 +342,21 @@ fun CameraGridSkeleton(
                     .width(72.dp * spacing.scaleFactor)
                     .height(spacing.space28)
                     .clip(chipShape)
-                    .shimmerBackground(progressState, isDark)
+                    .shimmerBackground(progressState, isDark, isSurfaceCard = true)
             )
             Box(
                 modifier = Modifier
                     .width(92.dp * spacing.scaleFactor)
                     .height(spacing.space28)
                     .clip(chipShape)
-                    .shimmerBackground(progressState, isDark)
+                    .shimmerBackground(progressState, isDark, isSurfaceCard = true)
             )
             Box(
                 modifier = Modifier
                     .width(108.dp * spacing.scaleFactor)
                     .height(spacing.space28)
                     .clip(chipShape)
-                    .shimmerBackground(progressState, isDark)
+                    .shimmerBackground(progressState, isDark, isSurfaceCard = true)
             )
         }
 

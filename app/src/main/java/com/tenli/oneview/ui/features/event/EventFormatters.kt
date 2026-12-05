@@ -172,9 +172,9 @@ fun Calendar.moveToStartOfDay(): Long {
 // Trích xuất dữ liệu từ EventData
 // ---------------------------------------------------------------------------------------------
 
-/** UUID camera của sự kiện (API trả về cả `cameraUUID` lẫn `cameraUuid`). */
+/** UUID camera của sự kiện (API trả về `cameraUUID`, `cameraUuid` hoặc `camerauuid`). */
 val EventData.cameraUuidOrNull: String?
-    get() = data?.cameraUUID ?: data?.cameraUuidLower
+    get() = (data?.cameraUUID ?: data?.cameraUuidCamel ?: data?.cameraUuidLower)?.trim()?.takeIf { it.isNotEmpty() }
 
 /** Biển số xe hiển thị (đã trim), chuỗi rỗng nếu không có. */
 fun EventData.displayPlateNumber(): String =
@@ -186,12 +186,21 @@ val EventData.isPlateBlacklisted: Boolean
 
 /** UUID profile (khuôn mặt / đồng phục) gắn trực tiếp trên sự kiện, chuỗi rỗng nếu không có. */
 fun EventData.directProfileUuid(): String =
-    (data?.face?.profileUUID ?: data?.face?.profileUUIDUpper ?: data?.profileUUID ?: data?.profileUUIDUpper)
-        ?.trim().orEmpty()
+    listOf(
+        data?.face?.profileUUID,
+        data?.face?.profileUUIDUpper,
+        data?.face?.profileUUIDSnake,
+        data?.profileUUID,
+        data?.profileUUIDUpper,
+        data?.profileUUIDSnake,
+        profileUUID,
+        profileUUIDUpper,
+        profileUUIDSnake
+    ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
 
 /** ID profile gắn trực tiếp trên sự kiện. */
 val EventData.directProfileId: Int?
-    get() = data?.face?.profileId ?: data?.profileId
+    get() = data?.face?.profileId ?: data?.profileId ?: profileId
 
 /** Tìm profile tương ứng với sự kiện: ưu tiên UUID → ID → tên. */
 fun findMatchedProfile(event: EventData, profiles: List<BsProfileModel>, isEn: Boolean): BsProfileModel? {

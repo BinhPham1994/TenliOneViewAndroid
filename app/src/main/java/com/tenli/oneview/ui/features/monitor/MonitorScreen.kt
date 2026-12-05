@@ -97,6 +97,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -110,6 +111,8 @@ import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -178,12 +181,14 @@ import com.tenli.oneview.ui.features.main.CameraDetailBottomNavigation
 import com.tenli.oneview.ui.features.main.CameraDetailTab
 import com.tenli.oneview.ui.theme.BrandActiveNavDark
 import com.tenli.oneview.ui.theme.BrandLight
+import com.tenli.oneview.ui.theme.ErrorRed
 import com.tenli.oneview.ui.theme.LucideIcons
 import com.tenli.oneview.ui.theme.appColors
 import com.tenli.oneview.ui.theme.caption
 import com.tenli.oneview.ui.theme.micro
 import com.tenli.oneview.ui.theme.spacing
 import com.tenli.oneview.ui.utils.AiTypeHelper
+import com.tenli.oneview.ui.utils.PlaybackVideoClipper
 import com.tenli.oneview.ui.utils.TrackTopItemSizesEffect
 import com.tenli.oneview.ui.utils.createTopItemSizeCache
 import com.tenli.oneview.ui.utils.smoothScrollToTop
@@ -824,6 +829,11 @@ fun MonitorLiveCameraOverlay(
     } else {
         uiState.isPlaybackPlaying
     }
+    val activePlaybackInitialSeekMs = if (viewModel.activePlaybackVideo != null) {
+        viewModel.activePlaybackInitialSeekMs
+    } else {
+        uiState.playbackInitialSeekMs
+    }
     val activity = LocalContext.current as? Activity
 
     // fullscreenIndex != null: 1x1 single-camera landscape fullscreen
@@ -968,6 +978,9 @@ fun MonitorLiveCameraOverlay(
                 uiState = uiState,
                 activePlaybackVideo = activePlaybackVideo,
                 isPlaybackPlaying = isPlaybackPlaying,
+                activePlaybackInitialSeekMs = activePlaybackInitialSeekMs,
+                liveCursorMsProvider = { viewModel.livePlaybackCursorMs },
+                liveRecordingEndMsProvider = { viewModel.livePlaybackRecordingEndMs },
                 selectedCamera = currentCam,
                 isFavorite = currentCam.camera.id in uiState.favoriteCameraIds,
                 onToggleFavorite = { viewModel.toggleFavoriteCamera(currentCam.camera.id) },
@@ -992,12 +1005,20 @@ fun MonitorLiveCameraOverlay(
                 onReloadClick = { viewModel.reloadLiveCamera() },
                 onSwitchChannel = { channel -> viewModel.switchLiveChannel(channel) },
                 onSelectDetailTab = { tab -> viewModel.selectCameraDetailTab(tab) },
-                onApplyPlaybackFilters = { filter, channel -> viewModel.applyPlaybackFilters(filter, channel) },
-                onResetPlaybackFilters = { viewModel.resetPlaybackFilters() },
-                onSelectPlaybackVideo = { video -> viewModel.selectPlaybackVideo(video) },
                 onSetPlaybackPlaying = { isPlaying -> viewModel.setPlaybackPlaying(isPlaying) },
-                onLoadMorePlaybackForDay = { dateKey -> viewModel.loadMorePlaybackForDay(dateKey) },
-                onLoadMorePlaybackDays = { viewModel.loadMorePlaybackDays() },
+                onSelectPlaybackDate = { dayMs -> viewModel.selectPlaybackDate(dayMs) },
+                onStepPlaybackDate = { delta -> viewModel.stepPlaybackDate(delta) },
+                onSeekPlaybackToTime = { targetMs -> viewModel.seekPlaybackToTime(targetMs) },
+                onSelectPlaybackClip = { clip -> viewModel.selectPlaybackClip(clip) },
+                onJumpPlaybackBy = { deltaMs -> viewModel.jumpPlaybackBy(deltaMs) },
+                onCyclePlaybackSpeed = { viewModel.cyclePlaybackSpeed() },
+                onTogglePlaybackMute = { viewModel.togglePlaybackMute() },
+                onStartPlaybackRecording = { viewModel.startPlaybackRecording() },
+                onStopPlaybackRecording = { viewModel.stopAndExportPlaybackRecording() },
+                onCancelPlaybackRecording = { viewModel.cancelPlaybackRecording(silent = false) },
+                onLoadOlderPlaybackClipsInDay = { viewModel.loadOlderClipsForSelectedDay() },
+                onPlaybackTimeUpdate = { posMs -> viewModel.onPlaybackTimeUpdate(posMs) },
+                onPlaybackClipEnded = { viewModel.onPlaybackClipEnded() },
                 onApplyEventFilters = { filter, aiType -> viewModel.applyCameraEventFilters(filter, aiType) },
                 onResetEventFilters = { viewModel.resetCameraEventFilters() },
                 onRefreshEvents = { viewModel.refreshCameraEvents() },
@@ -1038,6 +1059,9 @@ private fun MobileLiveCameraScreen(
     uiState: MonitorUiState,
     activePlaybackVideo: VideoModel?,
     isPlaybackPlaying: Boolean,
+    activePlaybackInitialSeekMs: Long,
+    liveCursorMsProvider: () -> Long,
+    liveRecordingEndMsProvider: () -> Long,
     selectedCamera: SelectedCamera,
     isFavorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
@@ -1055,12 +1079,20 @@ private fun MobileLiveCameraScreen(
     onReloadClick: () -> Unit,
     onSwitchChannel: (Int) -> Unit,
     onSelectDetailTab: (CameraDetailTab) -> Unit,
-    onApplyPlaybackFilters: (TimeFilter, String) -> Unit,
-    onResetPlaybackFilters: () -> Unit,
-    onSelectPlaybackVideo: (VideoModel?) -> Unit,
     onSetPlaybackPlaying: (Boolean) -> Unit,
-    onLoadMorePlaybackForDay: (String) -> Unit,
-    onLoadMorePlaybackDays: () -> Unit,
+    onSelectPlaybackDate: (Long) -> Unit,
+    onStepPlaybackDate: (Int) -> Unit,
+    onSeekPlaybackToTime: (Long) -> Unit,
+    onSelectPlaybackClip: (PlaybackClipInterval) -> Unit,
+    onJumpPlaybackBy: (Long) -> Unit,
+    onCyclePlaybackSpeed: () -> Unit,
+    onTogglePlaybackMute: () -> Unit,
+    onStartPlaybackRecording: () -> Unit,
+    onStopPlaybackRecording: () -> Unit,
+    onCancelPlaybackRecording: () -> Unit,
+    onLoadOlderPlaybackClipsInDay: () -> Unit,
+    onPlaybackTimeUpdate: (Long) -> Unit,
+    onPlaybackClipEnded: () -> Unit,
     onApplyEventFilters: (TimeFilter, String?) -> Unit,
     onResetEventFilters: () -> Unit,
     onRefreshEvents: () -> Unit,
@@ -1154,7 +1186,6 @@ private fun MobileLiveCameraScreen(
 
     val effectiveClosing = isClosing || isDismissing
 
-    var showPlaybackFilterSheet by remember { mutableStateOf(false) }
     var showEventFilterSheet by remember { mutableStateOf(false) }
 
     val bottomClearance = spacing.bottomNavHeight + spacing.space28
@@ -1210,11 +1241,19 @@ private fun MobileLiveCameraScreen(
         mutableStateOf(false)
     }
     val isStageZoomedState by rememberUpdatedState(isStageZoomed)
+    val playbackHorizontalExclusionRects = remember(selectedCamera.camera.id) { HashMap<String, Rect>() }
+    val detailBoxOriginHolder = remember(selectedCamera.camera.id) { arrayOf(Offset.Zero) }
+    val onPlaybackHorizontalExclusionChanged: (String, Rect?) -> Unit = remember(playbackHorizontalExclusionRects) {
+        { key, rect ->
+            if (rect == null) playbackHorizontalExclusionRects.remove(key)
+            else playbackHorizontalExclusionRects[key] = rect
+        }
+    }
 
     val currentDetailTabState by rememberUpdatedState(uiState.cameraDetailTab)
     val isPlaybackStageState by rememberUpdatedState(uiState.cameraStageMode == CameraDetailTab.PLAYBACK)
     val isFullscreenState by rememberUpdatedState(isFullscreen)
-    val isFilterSheetOpenState by rememberUpdatedState(showPlaybackFilterSheet || showEventFilterSheet)
+    val isFilterSheetOpenState by rememberUpdatedState(showEventFilterSheet)
     val hasActivePlaybackVideoState by rememberUpdatedState(activePlaybackVideo != null)
     val isPlaybackPlayingState by rememberUpdatedState(isPlaybackPlaying)
     val currentOnSelectDetailTab by rememberUpdatedState(onSelectDetailTab)
@@ -1268,6 +1307,9 @@ private fun MobileLiveCameraScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                detailBoxOriginHolder[0] = coords.positionInWindow()
+            }
             .graphicsLayer {
                 val effectiveOffsetY = if (isDraggingSheet) activeDragOffsetY else sheetOffsetY.value
                 translationY = if (isFullscreen) 0f else effectiveOffsetY
@@ -1289,6 +1331,11 @@ private fun MobileLiveCameraScreen(
                     val startX = down.position.x
                     val startY = down.position.y
 
+                    val originInWindow = detailBoxOriginHolder[0]
+                    val downInWindow = Offset(originInWindow.x + startX, originInWindow.y + startY)
+                    val isTouchInTimelineControl = activeDetailTab == CameraDetailTab.PLAYBACK &&
+                        playbackHorizontalExclusionRects.values.any { it.contains(downInWindow) }
+
                     val topHeaderBottomY = statusBarTopPxState + topBarHeightPx
                     val playerStageBottomY = topHeaderBottomY + (widthPx / LIVE_STAGE_ASPECT_RATIO)
                     val isTouchInPlaybackSeekbar =
@@ -1304,6 +1351,7 @@ private fun MobileLiveCameraScreen(
                     if (isFullscreenState ||
                         isFilterSheetOpenState ||
                         isClosingState ||
+                        isTouchInTimelineControl ||
                         isTouchInPlaybackSeekbar ||
                         isTouchInZoomedStage
                     ) {
@@ -1639,14 +1687,7 @@ private fun MobileLiveCameraScreen(
                                         }
                                     )
                                 }
-                                CameraDetailTab.PLAYBACK -> {
-                                    MobileTopActionButton(
-                                        icon = LucideIcons.ListFilter,
-                                        contentDescription = stringResource(id = R.string.filter_title),
-                                        hasActiveDot = uiState.hasActivePlaybackFilter,
-                                        onClick = { showPlaybackFilterSheet = true }
-                                    )
-                                }
+                                CameraDetailTab.PLAYBACK -> Unit
                                 CameraDetailTab.EVENTS -> {
                                     MobileTopActionButton(
                                         icon = LucideIcons.ListFilter,
@@ -1705,6 +1746,14 @@ private fun MobileLiveCameraScreen(
                     CameraPlaybackStage(
                         activePlaybackVideo = activePlaybackVideo,
                         isPlaybackPlaying = isPlaybackPlaying,
+                        initialSeekPositionMs = activePlaybackInitialSeekMs,
+                        seekRequest = uiState.playbackSeekRequest,
+                        playbackSpeed = uiState.playbackSpeed,
+                        isMuted = uiState.isPlaybackMuted,
+                        liveCursorMsProvider = liveCursorMsProvider,
+                        isPlaybackRecording = uiState.isPlaybackRecording,
+                        playbackRecordingStartMs = uiState.playbackRecordingStartMs,
+                        liveRecordingEndMsProvider = liveRecordingEndMsProvider,
                         isLoadingPlaybacks = uiState.isLoadingPlaybacks,
                         selectedCamera = selectedCamera,
                         isTabActive = isTabActive && !isLiveStageMode && activeDetailTab != CameraDetailTab.LIVE && !effectiveClosing,
@@ -1712,6 +1761,8 @@ private fun MobileLiveCameraScreen(
                         onSnapshotError = onSnapshotError,
                         onToggleFullscreen = onToggleFullscreen,
                         onSetPlaybackPlaying = onSetPlaybackPlaying,
+                        onTimeUpdate = onPlaybackTimeUpdate,
+                        onVideoEnded = onPlaybackClipEnded,
                         onZoomChanged = { isStageZoomed = it }
                     )
                 }
@@ -1773,17 +1824,29 @@ private fun MobileLiveCameraScreen(
                                     }
 
                                     CameraDetailTab.PLAYBACK -> {
-                                        CameraPlaybackTabContent(
+                                        CameraPlaybackTimelineContent(
                                             uiState = uiState,
                                             activePlaybackVideo = activePlaybackVideo,
                                             isPlaybackPlaying = isPlaybackPlaying,
+                                            liveCursorMsProvider = liveCursorMsProvider,
+                                            liveRecordingEndMsProvider = liveRecordingEndMsProvider,
                                             selectedCamera = selectedCamera,
                                             isTabVisible = isTabActive && uiState.cameraDetailTab == CameraDetailTab.PLAYBACK,
                                             listState = playbackListState,
                                             bottomClearance = bottomClearance,
-                                            onSelectVideo = onSelectPlaybackVideo,
-                                            onLoadMoreForDay = onLoadMorePlaybackForDay,
-                                            onLoadMoreDays = onLoadMorePlaybackDays,
+                                            onSelectDate = onSelectPlaybackDate,
+                                            onStepDate = onStepPlaybackDate,
+                                            onSeekToTime = onSeekPlaybackToTime,
+                                            onSelectClip = onSelectPlaybackClip,
+                                            onSetPlaying = onSetPlaybackPlaying,
+                                            onJumpBy = onJumpPlaybackBy,
+                                            onCycleSpeed = onCyclePlaybackSpeed,
+                                            onToggleMute = onTogglePlaybackMute,
+                                            onStartRecording = onStartPlaybackRecording,
+                                            onStopRecording = onStopPlaybackRecording,
+                                            onCancelRecording = onCancelPlaybackRecording,
+                                            onLoadOlderClipsInDay = onLoadOlderPlaybackClipsInDay,
+                                            onHorizontalTouchExclusionChanged = onPlaybackHorizontalExclusionChanged,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -1833,24 +1896,6 @@ private fun MobileLiveCameraScreen(
             }
         }
 
-        if (showPlaybackFilterSheet) {
-            MobileFilterBottomSheet(
-                showScope = false,
-                showTime = true,
-                selectedTimeFilter = uiState.playbackTimeFilter,
-                showPlaybackChannel = true,
-                selectedPlaybackChannel = uiState.playbackChannel,
-                defaultPlaybackChannel = uiState.defaultPlaybackChannel,
-                onApplyPlayback = { timeFilter, channel ->
-                    onApplyPlaybackFilters(timeFilter, channel)
-                },
-                showCamera = false,
-                showEventType = false,
-                onReset = onResetPlaybackFilters,
-                onDismiss = { showPlaybackFilterSheet = false }
-            )
-        }
-
         if (showEventFilterSheet) {
             MobileFilterBottomSheet(
                 showScope = false,
@@ -1879,6 +1924,14 @@ private fun MobileLiveCameraScreen(
 private fun CameraPlaybackStage(
     activePlaybackVideo: VideoModel?,
     isPlaybackPlaying: Boolean,
+    initialSeekPositionMs: Long,
+    seekRequest: Pair<Long, Long>?,
+    playbackSpeed: Float,
+    isMuted: Boolean,
+    liveCursorMsProvider: () -> Long,
+    isPlaybackRecording: Boolean,
+    playbackRecordingStartMs: Long,
+    liveRecordingEndMsProvider: () -> Long,
     isLoadingPlaybacks: Boolean,
     selectedCamera: SelectedCamera,
     isTabActive: Boolean,
@@ -1886,6 +1939,8 @@ private fun CameraPlaybackStage(
     onSnapshotError: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onSetPlaybackPlaying: (Boolean) -> Unit,
+    onTimeUpdate: (Long) -> Unit,
+    onVideoEnded: () -> Unit,
     onZoomChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -1948,13 +2003,19 @@ private fun CameraPlaybackStage(
                 playWhenReady = isPlaybackPlaying && isTabActive,
                 isActive = isTabActive,
                 showLoadingOverlay = false,
+                initialSeekPositionMs = initialSeekPositionMs.takeIf { it > 0L },
+                seekRequest = seekRequest,
+                playbackSpeed = playbackSpeed,
+                isMuted = isMuted,
                 enableZoom = true,
                 onZoomChanged = onZoomChanged,
                 onPlayingChange = { isPlaybackVideoReady = it },
                 onPlayWhenReadyChange = onSetPlaybackPlaying,
                 onErrorChange = { isPlaybackError = it },
                 onControllerVisibilityChange = { isControllerVisible = it },
-                onFullscreenToggle = onToggleFullscreen
+                onFullscreenToggle = onToggleFullscreen,
+                onTimeUpdate = onTimeUpdate,
+                onVideoEnded = onVideoEnded
             )
         }
 
@@ -1995,7 +2056,7 @@ private fun CameraPlaybackStage(
         }
 
         if (activeVideo != null) {
-            val activeDateTimeText = remember(activeVideo.displayDateTime, activeVideo.time) {
+            val fallbackDateTimeText = remember(activeVideo.displayDateTime, activeVideo.time) {
                 activeVideo.displayDateTime.ifEmpty {
                     formatPlaybackDateTime(activeVideo.time)
                 }
@@ -2012,6 +2073,12 @@ private fun CameraPlaybackStage(
                 exit = fadeOut(animationSpec = tween(200)),
                 modifier = Modifier.fillMaxSize()
             ) {
+                val liveMs = liveCursorMsProvider()
+                val activeDateTimeText = if (liveMs > 0L) {
+                    formatTimelineClock(liveMs)
+                } else {
+                    fallbackDateTimeText
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier
@@ -2043,6 +2110,84 @@ private fun CameraPlaybackStage(
                 }
             }
         }
+
+        if (isPlaybackRecording && playbackRecordingStartMs > 0L) {
+            PlaybackRecViewportBadge(
+                recordingStartMs = playbackRecordingStartMs,
+                liveRecordingEndMsProvider = liveRecordingEndMsProvider,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(spacing.space8)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaybackRecViewportBadge(
+    recordingStartMs: Long,
+    liveRecordingEndMsProvider: () -> Long,
+    modifier: Modifier = Modifier
+) {
+    val spacing = MaterialTheme.spacing
+    val badgeShape = remember(spacing.radiusSmall) { RoundedCornerShape(spacing.radiusSmall) }
+    val pulseTransition = rememberInfiniteTransition(label = "playbackRecPulse")
+    val dotAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "playbackRecDotAlpha"
+    )
+    val recEndSec by remember(recordingStartMs) {
+        derivedStateOf {
+            liveRecordingEndMsProvider().coerceAtLeast(recordingStartMs) / 1000L
+        }
+    }
+    val recEndMs = recEndSec * 1000L
+    val startClock = remember(recordingStartMs) { formatTimelineClock(recordingStartMs) }
+    val endClock = formatTimelineClock(recEndMs)
+    val durText = PlaybackVideoClipper.formatRecordingDuration((recEndMs - recordingStartMs).coerceAtLeast(0L))
+
+    Row(
+        modifier = modifier
+            .clip(badgeShape)
+            .background(Color.Black.copy(alpha = 0.64f))
+            .border(1.dp, ErrorRed.copy(alpha = 0.55f), badgeShape)
+            .padding(horizontal = spacing.space8, vertical = spacing.space4),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.space6)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .alpha(dotAlpha)
+                .clip(CircleShape)
+                .background(ErrorRed)
+        )
+        Text(
+            text = "REC",
+            style = MaterialTheme.typography.micro,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1
+        )
+        Text(
+            text = "$startClock → $endClock",
+            style = MaterialTheme.typography.micro.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Medium,
+            color = Color.White.copy(alpha = 0.88f),
+            maxLines = 1
+        )
+        Text(
+            text = durText,
+            style = MaterialTheme.typography.micro.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1
+        )
     }
 }
 
@@ -2635,7 +2780,7 @@ private fun CameraLiveTabInfoContent(
     val hasSubStream = camera.sub.isNotBlank()
     val isHdStream = selectedCamera.channel == 0
     val cardShape = remember(spacing.radiusCompact) { RoundedCornerShape(spacing.radiusCompact) }
-    val pillShape = remember { RoundedCornerShape(50) }
+    val pillShape = remember(spacing.radiusSmall) { RoundedCornerShape(spacing.radiusSmall) }
     val recentCameraEvents = remember(uiState.cameraEvents) { uiState.cameraEvents.take(3) }
     val isTodayEventFilter = uiState.cameraEventTimeFilter == TimeFilter.TODAY && uiState.cameraEventAiType == null
 

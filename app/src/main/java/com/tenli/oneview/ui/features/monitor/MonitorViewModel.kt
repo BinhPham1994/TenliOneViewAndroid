@@ -26,7 +26,6 @@ import com.tenli.oneview.model.network.CameraInGroupModel
 import com.tenli.oneview.model.network.CameraModel
 import com.tenli.oneview.model.network.EventData
 import com.tenli.oneview.model.network.LiveStreamModel
-import com.tenli.oneview.model.network.RecordSchedule
 import com.tenli.oneview.model.network.VMSServiceModel
 import com.tenli.oneview.model.network.VideoModel
 import com.tenli.oneview.ui.component.MobileTopPopupManager
@@ -41,12 +40,15 @@ import com.tenli.oneview.ui.features.event.uniqueKey
 import com.tenli.oneview.ui.features.home.TimeFilter
 import com.tenli.oneview.ui.features.main.CameraDetailTab
 import com.tenli.oneview.ui.utils.AiTypeHelper
+import com.tenli.oneview.ui.utils.MediaActionHelper
+import com.tenli.oneview.ui.utils.PlaybackVideoClipper
 import com.tenli.oneview.util.EventBus
 import com.tenli.oneview.util.NetworkMonitor
 import com.tenli.oneview.util.safeApiCall
 import com.tenli.oneview.util.toUserFriendlyMessage
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
@@ -118,10 +120,44 @@ data class PlaybackDayGroup(
     val labelEn: String = ""
 )
 
+/** Một đoạn video ghi hình đã tính sẵn mốc bắt đầu / kết thúc (ms) phục vụ tra cứu nhị phân trên Timeline. */
+@Immutable
+data class PlaybackClipInterval(
+    val video: VideoModel,
+    val startMs: Long,
+    val endMs: Long,
+    val channel: String = PlaybackTimelineEngine.CHANNEL_MAIN
+) {
+    val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1000L)
+}
+
+/** Một dải ghi hình liên tục trên trục thời gian 24h (gộp các clip liền kề để vẽ Canvas 120Hz). */
+@Immutable
+data class PlaybackTimelineSegment(
+    val startMs: Long,
+    val endMs: Long
+)
+
+/** Một khung giờ (0..23) có bản ghi trong ngày để nhảy nhanh trên giao diện Timeline. */
+@Immutable
+data class PlaybackHourBucket(
+    val hour: Int,
+    val startMs: Long,
+    val clipCount: Int,
+    val firstClip: PlaybackClipInterval,
+    val latestClip: PlaybackClipInterval
+)
+
 enum class CameraQuickFilter {
     ALL,
     FAVORITES,
     OFFLINE
+}
+
+enum class PlaybackRecordingCancelReason {
+    USER,
+    CONTEXT_SWITCH,
+    BACKWARD_SEEK
 }
 
 @Immutable
@@ -174,6 +210,23 @@ data class MonitorUiState(
     val selectedPlaybackVideo: VideoModel? = null,
     val isPlaybackPlaying: Boolean = false,
 
+    // Timeline Xem lại 24h theo ngày đang chọn
+    val playbackSelectedDateMs: Long = 0L,
+    val playbackTimelineClips: List<PlaybackClipInterval> = emptyList(),
+    val playbackTimelineSegments: List<PlaybackTimelineSegment> = emptyList(),
+    val playbackHourBuckets: List<PlaybackHourBucket> = emptyList(),
+    val playbackDayHasOlderClips: Boolean = false,
+    val isLoadingOlderClipsInDay: Boolean = false,
+    val playbackInitialSeekMs: Long = 0L,
+    val playbackSeekRequest: Pair<Long, Long>? = null,
+    val playbackSpeed: Float = 1f,
+    val isPlaybackMuted: Boolean = false,
+
+    // Ghi hình cắt đoạn trực tiếp khi đang xem lại (đồng bộ PlaybackPage.vue)
+    val isPlaybackRecording: Boolean = false,
+    val isExportingPlaybackRecording: Boolean = false,
+    val playbackRecordingStartMs: Long = 0L,
+
     // Sự kiện theo UUID của camera đang chọn
     val cameraEvents: List<EventData> = emptyList(),
     val isLoadingCameraEvents: Boolean = false,
@@ -188,7 +241,7 @@ data class MonitorUiState(
     val cameraEventAiType: String? = null
 ) {
     val hasActivePlaybackFilter: Boolean
-        get() = playbackTimeFilter != TimeFilter.TODAY || playbackChannel != defaultPlaybackChannel
+        get() = playbackTimeFilter != TimeFilter.TODAY
 
     val hasActiveCameraEventFilter: Boolean
         get() = cameraEventTimeFilter != TimeFilter.TODAY || cameraEventAiType != null
@@ -418,6 +471,14 @@ class MonitorViewModel(
         private set
     var activePlaybackPlaying by mutableStateOf(false)
         private set
+    var activePlaybackInitialSeekMs by mutableLongStateOf(0L)
+        private set
+    /** Mốc thời gian thực (epoch ms) của kim phát trên Timeline — dùng Compose State riêng để tránh recompose toàn màn hình mỗi 250ms */
+    var livePlaybackCursorMs by mutableLongStateOf(0L)
+        private set
+    /** Mốc kết thúc thực (epoch ms) của đoạn đang ghi hình trực tiếp trên Playback — tách riêng tránh recompose toàn màn hình */
+    var livePlaybackRecordingEndMs by mutableLongStateOf(0L)
+        private set
 
     @Volatile private var treeIndex = CameraTreeIndex(emptyList())
     @Volatile private var latestCameraStatusMap: Map<String, String> = emptyMap()
@@ -441,9 +502,17 @@ class MonitorViewModel(
     private var playbackPrewarmJob: Job? = null
     private var playbackFetchJob: Job? = null
     private var playbackLoadMoreDaysJob: Job? = null
+    private var playbackOlderInDayJob: Job? = null
     private var playbackThumbPrefetchJob: Job? = null
+    private var playbackRecordExportJob: Job? = null
+    @Volatile private var playbackRecordingCameraId: Int? = null
+    @Volatile private var playbackRecordingDateMs: Long = 0L
+    @Volatile private var playbackRecordAutoStopInFlight: Boolean = false
     private val playbackDayJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private val playbackSessionCache = LruCache<String, PlaybackSessionCacheEntry>(PLAYBACK_SESSION_CACHE_MAX_SIZE)
+    private val playbackTimelineDayCache = LruCache<String, PlaybackTimelineDayState>(PLAYBACK_SESSION_CACHE_MAX_SIZE)
+    private val playbackSeekToken = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var pendingOlderSeekTargetMs: Long? = null
     private var cameraEventPrewarmJob: Job? = null
     private var cameraEventFetchJob: Job? = null
     private var cameraEventPaginateJob: Job? = null
@@ -488,11 +557,17 @@ class MonitorViewModel(
         private const val PREF_GRID_CAMERA_IDS = "saved_monitor_grid_camera_ids"
         private const val PREF_CAMERA_ID = "saved_monitor_camera_id"
 
-        /** Đồng bộ PlaybackPage.vue (VMS mode): mỗi ngày tải 12 video, mỗi lô tối đa 8 ngày */
+        /** Đồng bộ PlaybackPage.vue (VMS mode) & Timeline 24h: tải tối đa 1500 đoạn (~25 giờ) trong 1 ngày */
         private const val PLAYBACK_PER_DAY_COUNT = 12
+        private const val PLAYBACK_TIMELINE_DAY_COUNT = 1500
+        private const val PLAYBACK_SEGMENT_MERGE_GAP_MS = PlaybackTimelineEngine.SEGMENT_MERGE_GAP_MS
         private const val PLAYBACK_DAYS_BATCH = 8
         private const val PLAYBACK_SESSION_CACHE_MAX_SIZE = 24
         private const val PLAYBACK_SESSION_CACHE_TTL_MS = 5L * 60L * 1000L
+        private const val PLAYBACK_TODAY_CACHE_TTL_MS = 60_000L
+        private const val PLAYBACK_BACKFILL_MAX_LOOPS = 12
+        private const val PLAYBACK_BACKFILL_STEP_DELAY_MS = 60L
+        private val PLAYBACK_SPEED_STEPS = floatArrayOf(1f, 2f, 4f, 0.5f)
 
         /** Đồng bộ EventViewModel: mỗi batch lấy 50 bản ghi thô, lọc tối thiểu 20 sự kiện hợp lệ */
         private const val EVENT_RAW_BATCH_SIZE = 50
@@ -1033,6 +1108,8 @@ class MonitorViewModel(
         }
         cancelAllCardSnapshotFetches()
         cancelCameraDetailSubJobs()
+        playbackRecordExportJob?.cancel()
+        playbackRecordExportJob = null
         playbackSessionCache.evictAll()
     }
 
@@ -1764,6 +1841,7 @@ class MonitorViewModel(
      * Mở màn hình xem trực tiếp 1x1 cho [camera] được chọn từ danh sách lưới.
      */
     fun openLiveCamera(camera: CameraModel) {
+        cancelPlaybackRecording(silent = true, reason = PlaybackRecordingCancelReason.CONTEXT_SWITCH)
         cancelAllCardSnapshotFetches()
         cancelCameraDetailSubJobs()
         playbackLoadedForCameraId = null
@@ -1772,8 +1850,10 @@ class MonitorViewModel(
         lastCameraEventRawIdByType = emptyMap()
         exhaustedCameraEventTypes = emptySet()
         effectiveCameraUnfilteredTypes = emptyList()
-        val preferredPlaybackChan = resolvePreferredPlaybackChannel(camera)
-        val cachedPlayback = getPlaybackSessionCache(camera.id, TimeFilter.TODAY, preferredPlaybackChan)
+        val todayStartMs = startOfDayMillis(System.currentTimeMillis())
+        val cachedDay = getPlaybackTimelineDayCache(camera.id, todayStartMs)
+        val resolvedInitialChan = cachedDay?.clips?.lastOrNull()?.channel ?: PlaybackTimelineEngine.CHANNEL_MAIN
+        val cachedPlayback = getPlaybackSessionCache(camera.id, TimeFilter.TODAY, resolvedInitialChan)
         if (cachedPlayback != null) {
             playbackCurrentSearchDayMs = cachedPlayback.nextSearchDayMs
             playbackMinSearchDayMs = cachedPlayback.minSearchDayMs
@@ -1782,14 +1862,16 @@ class MonitorViewModel(
         }
         activePlaybackVideo = null
         activePlaybackPlaying = false
+        activePlaybackInitialSeekMs = 0L
+        livePlaybackCursorMs = cachedDay?.clips?.lastOrNull()?.startMs ?: System.currentTimeMillis()
         _uiState.update {
             it.copy(
                 gridSize = 1,
                 activeSlotIndex = 0,
                 cameraDetailTab = CameraDetailTab.LIVE,
                 cameraStageMode = CameraDetailTab.LIVE,
-                defaultPlaybackChannel = preferredPlaybackChan,
-                playbackChannel = preferredPlaybackChan,
+                defaultPlaybackChannel = PlaybackTimelineEngine.CHANNEL_MAIN,
+                playbackChannel = resolvedInitialChan,
                 playbackTimeFilter = TimeFilter.TODAY,
                 playbackDayGroups = cachedPlayback?.dayGroups ?: emptyList(),
                 isLoadingPlaybacks = false,
@@ -1797,6 +1879,16 @@ class MonitorViewModel(
                 hasMorePlaybackDays = cachedPlayback?.hasMoreDays ?: false,
                 selectedPlaybackVideo = null,
                 isPlaybackPlaying = false,
+                playbackSelectedDateMs = todayStartMs,
+                playbackTimelineClips = cachedDay?.clips ?: emptyList(),
+                playbackTimelineSegments = cachedDay?.segments ?: emptyList(),
+                playbackHourBuckets = cachedDay?.hourBuckets ?: emptyList(),
+                playbackDayHasOlderClips = cachedDay?.hasOlderClips ?: false,
+                isLoadingOlderClipsInDay = false,
+                playbackInitialSeekMs = 0L,
+                playbackSeekRequest = null,
+                playbackSpeed = 1f,
+                isPlaybackMuted = false,
                 cameraEvents = emptyList(),
                 isLoadingCameraEvents = false,
                 isRefreshingCameraEvents = false,
@@ -1842,6 +1934,9 @@ class MonitorViewModel(
         playbackFetchJob = null
         playbackLoadMoreDaysJob?.cancel()
         playbackLoadMoreDaysJob = null
+        playbackOlderInDayJob?.cancel()
+        playbackOlderInDayJob = null
+        pendingOlderSeekTargetMs = null
         playbackThumbPrefetchJob?.cancel()
         playbackThumbPrefetchJob = null
         for (job in playbackDayJobs.values) job.cancel()
@@ -1852,21 +1947,6 @@ class MonitorViewModel(
         cameraEventFetchJob = null
         cameraEventPaginateJob?.cancel()
         cameraEventPaginateJob = null
-    }
-
-    /**
-     * Đồng bộ `resolvePreferredChannel(cam)` trong `PlaybackPage.vue` (lines 723-729):
-     * Nếu luồng chính không bật ghi hình mà luồng phụ có bật ghi hình -> ưu tiên `"sub"`, ngược lại `"main"`.
-     */
-    private fun resolvePreferredPlaybackChannel(camera: CameraModel): String {
-        val mainRec = camera.enableRecord || hasValidRecordSchedule(camera.recordSchedule)
-        val subRec = camera.enableSubRecord || hasValidRecordSchedule(camera.subRecordSchedule)
-        return if (!mainRec && subRec) "sub" else "main"
-    }
-
-    private fun hasValidRecordSchedule(schedule: RecordSchedule?): Boolean {
-        val repeat = schedule?.repeat ?: return false
-        return repeat.any { dayRanges -> dayRanges.any { it.to > it.from } }
     }
 
     /**
@@ -1889,6 +1969,10 @@ class MonitorViewModel(
             CameraDetailTab.EVENTS -> prevStageMode
         }
 
+        if (nextStageMode != CameraDetailTab.PLAYBACK && _uiState.value.isPlaybackRecording) {
+            cancelPlaybackRecording(silent = false, reason = PlaybackRecordingCancelReason.CONTEXT_SWITCH)
+        }
+
         if (nextStageMode != CameraDetailTab.LIVE && prevStageMode == CameraDetailTab.LIVE) {
             // Dừng vòng poll LiveStream khi chuyển khung trình phát từ Trực tiếp sang Xem lại,
             // đồng thời cập nhật lại snapshot mới nhất vừa chụp từ luồng Live làm ảnh nền chờ Playback.
@@ -1901,11 +1985,11 @@ class MonitorViewModel(
 
         var resolvedVideo: VideoModel? = null
         var resolvedPlaying = false
+        var resolvedCursorMs = livePlaybackCursorMs
         _uiState.update { state ->
-            val firstAvailableVideo = state.playbackDayGroups
-                .firstOrNull { it.videos.isNotEmpty() }
-                ?.videos
-                ?.firstOrNull()
+            val latestTimelineClip = state.playbackTimelineClips.lastOrNull()
+            val firstAvailableVideo = latestTimelineClip?.video
+                ?: state.playbackDayGroups.firstOrNull { it.videos.isNotEmpty() }?.videos?.firstOrNull()
             val nextVideo = if (nextStageMode == CameraDetailTab.PLAYBACK) {
                 state.selectedPlaybackVideo ?: firstAvailableVideo
             } else {
@@ -1918,15 +2002,22 @@ class MonitorViewModel(
             }
             resolvedVideo = nextVideo
             resolvedPlaying = nextPlaying
+            if (nextStageMode == CameraDetailTab.PLAYBACK && state.selectedPlaybackVideo == null && latestTimelineClip != null) {
+                resolvedCursorMs = latestTimelineClip.startMs
+            }
             state.copy(
                 cameraDetailTab = tab,
                 cameraStageMode = nextStageMode,
+                playbackChannel = nextVideo?.let(PlaybackTimelineEngine::inferClipChannel) ?: state.playbackChannel,
                 selectedPlaybackVideo = nextVideo,
                 isPlaybackPlaying = nextPlaying
             )
         }
         activePlaybackVideo = resolvedVideo
         activePlaybackPlaying = resolvedPlaying
+        if (nextStageMode == CameraDetailTab.PLAYBACK && resolvedCursorMs > 0L) {
+            livePlaybackCursorMs = resolvedCursorMs
+        }
 
         when (tab) {
             CameraDetailTab.LIVE -> {
@@ -1970,11 +2061,14 @@ class MonitorViewModel(
      * Đóng màn hình xem trực tiếp 1x1, dừng luồng live và quay lại danh sách lưới camera.
      */
     fun closeLiveCamera() {
+        cancelPlaybackRecording(silent = true, reason = PlaybackRecordingCancelReason.CONTEXT_SWITCH)
         cancelCameraDetailSubJobs()
         playbackLoadedForCameraId = null
         eventsLoadedForCameraId = null
         activePlaybackVideo = null
         activePlaybackPlaying = false
+        activePlaybackInitialSeekMs = 0L
+        livePlaybackCursorMs = 0L
         removeCamera(0)
     }
 
@@ -2479,7 +2573,7 @@ class MonitorViewModel(
         return formatted to formatted
     }
 
-    private fun normalizeVideoModel(v: VideoModel): VideoModel {
+    private fun normalizeVideoModel(v: VideoModel, streamChannel: String? = null): VideoModel {
         val millis = if (v.epochMillis > 0L) v.epochMillis else (parseVideoQueryTime(v.time) ?: 0L)
         val dispTime = if (millis > 0L) {
             timeOnlyFormatterThreadLocal.get()?.format(Date(millis)).orEmpty()
@@ -2491,14 +2585,19 @@ class MonitorViewModel(
         } else {
             v.time
         }
+        val resolvedLink = resolveFullMediaUrl(v.videoLink)
+        val resolvedChannel = streamChannel
+            ?: v.streamChannel?.takeIf { it == PlaybackTimelineEngine.CHANNEL_MAIN || it == PlaybackTimelineEngine.CHANNEL_SUB }
+            ?: PlaybackTimelineEngine.inferClipChannel(v.copy(videoLink = resolvedLink))
         return v.copy(
-            videoLink = resolveFullMediaUrl(v.videoLink),
+            videoLink = resolvedLink,
             thumbnailLink = resolveFullMediaUrl(v.thumbnailLink),
             imageLink = resolveFullMediaUrl(v.imageLink),
             sourceType = "vms",
             displayTime = dispTime,
             displayDateTime = dispDateTime,
-            epochMillis = millis
+            epochMillis = millis,
+            streamChannel = resolvedChannel
         )
     }
 
@@ -2569,60 +2668,1063 @@ class MonitorViewModel(
             dateKeyFormatterThreadLocal.get()?.parse(dateKey)?.time
         }.getOrNull()?.let(::startOfDayMillis)
 
-    fun applyPlaybackFilters(filter: TimeFilter, channel: String) {
+    fun applyPlaybackFilters(filter: TimeFilter) {
         playbackPrewarmJob?.cancel()
         playbackPrewarmJob = null
-        val normalizedChannel = if (channel == "sub") "sub" else "main"
         val prevState = _uiState.value
-        val cameraId = prevState.selectedCameras.getOrNull(0)?.camera?.id ?: 0
+        val todayStartMs = startOfDayMillis(System.currentTimeMillis())
         val customStartMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateStartMs else prevState.playbackCustomStartMs
         val customEndMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateEndMs else prevState.playbackCustomEndMs
         val customRangeFromMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeFromMs else prevState.playbackCustomRangeFromMs
         val customRangeToMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeToMs else prevState.playbackCustomRangeToMs
 
-        val cached = getPlaybackSessionCache(
-            cameraId = cameraId,
-            filter = filter,
-            channel = normalizedChannel,
-            customStartMs = customStartMs,
-            customEndMs = customEndMs,
-            customRangeFromMs = customRangeFromMs,
-            customRangeToMs = customRangeToMs
-        )
-        if (cached != null) {
-            playbackCurrentSearchDayMs = cached.nextSearchDayMs
-            playbackMinSearchDayMs = cached.minSearchDayMs
-            playbackRangeMinMs = cached.rangeMinMs
-            playbackRangeMaxMs = cached.rangeMaxMs
-        }
-        val isPlaybackStage = prevState.cameraStageMode == CameraDetailTab.PLAYBACK
-        val firstCachedVideo = if (isPlaybackStage) {
-            cached?.dayGroups?.firstOrNull { it.videos.isNotEmpty() }?.videos?.firstOrNull()
-        } else {
-            null
-        }
-        activePlaybackVideo = firstCachedVideo
-        activePlaybackPlaying = firstCachedVideo != null
+        val (_, rangeMaxMs) = resolveMonitorTimeRangeMillis(filter, customStartMs, customEndMs, customRangeFromMs, customRangeToMs)
+        val targetDayStartMs = startOfDayMillis(rangeMaxMs).coerceAtMost(todayStartMs)
+        val sameDay = prevState.playbackSelectedDateMs == targetDayStartMs
+        val preserveCursor = if (sameDay && livePlaybackCursorMs > 0L) livePlaybackCursorMs else null
+
         _uiState.update {
             it.copy(
                 playbackTimeFilter = filter,
-                playbackChannel = normalizedChannel,
                 playbackCustomStartMs = customStartMs,
                 playbackCustomEndMs = customEndMs,
                 playbackCustomRangeFromMs = customRangeFromMs,
                 playbackCustomRangeToMs = customRangeToMs,
-                selectedPlaybackVideo = firstCachedVideo,
-                isPlaybackPlaying = firstCachedVideo != null,
-                playbackDayGroups = cached?.dayGroups ?: emptyList(),
-                hasMorePlaybackDays = cached?.hasMoreDays ?: false
+                playbackSelectedDateMs = targetDayStartMs
             )
         }
-        fetchCameraPlaybacks(isBackgroundPrewarm = cached != null && cached.dayGroups.isNotEmpty())
+        fetchPlaybackTimelineForDate(
+            dayStartMs = targetDayStartMs,
+            isBackgroundPrewarm = false,
+            preserveCursorMs = preserveCursor,
+            forceRefresh = sameDay
+        )
     }
 
     fun resetPlaybackFilters() {
-        val defaultChannel = _uiState.value.defaultPlaybackChannel
-        applyPlaybackFilters(TimeFilter.TODAY, defaultChannel)
+        applyPlaybackFilters(TimeFilter.TODAY)
+    }
+
+    /** Chọn một ngày cụ thể cho Timeline Xem lại (tự giới hạn không vượt quá hôm nay). */
+    fun selectPlaybackDate(dayMillis: Long) {
+        val todayStartMs = startOfDayMillis(System.currentTimeMillis())
+        val targetDayStartMs = startOfDayMillis(dayMillis).coerceAtMost(todayStartMs)
+        val state = _uiState.value
+        if (state.playbackSelectedDateMs == targetDayStartMs &&
+            (state.playbackTimelineClips.isNotEmpty() || state.isLoadingPlaybacks)
+        ) {
+            return
+        }
+        if (state.isPlaybackRecording && state.playbackSelectedDateMs != targetDayStartMs) {
+            cancelPlaybackRecording(silent = false, reason = PlaybackRecordingCancelReason.CONTEXT_SWITCH)
+        }
+        val yesterdayStartMs = Calendar.getInstance().apply {
+            timeInMillis = todayStartMs
+            add(Calendar.DAY_OF_YEAR, -1)
+        }.timeInMillis
+        val resolvedFilter = when (targetDayStartMs) {
+            todayStartMs -> TimeFilter.TODAY
+            yesterdayStartMs -> TimeFilter.YESTERDAY
+            else -> TimeFilter.CUSTOM_DATE
+        }
+        if (resolvedFilter == TimeFilter.CUSTOM_DATE) {
+            TimeFilter.setCustomDate(targetDayStartMs)
+        }
+        _uiState.update {
+            it.copy(
+                playbackTimeFilter = resolvedFilter,
+                playbackSelectedDateMs = targetDayStartMs,
+                playbackCustomStartMs = if (resolvedFilter == TimeFilter.CUSTOM_DATE) targetDayStartMs else it.playbackCustomStartMs,
+                playbackCustomEndMs = if (resolvedFilter == TimeFilter.CUSTOM_DATE) endOfDayMillis(targetDayStartMs) else it.playbackCustomEndMs
+            )
+        }
+        fetchPlaybackTimelineForDate(
+            dayStartMs = targetDayStartMs,
+            isBackgroundPrewarm = false
+        )
+    }
+
+    /** Bước nhanh sang ngày trước (-1) hoặc ngày sau (+1) trên Timeline. */
+    fun stepPlaybackDate(deltaDays: Int) {
+        val currentDayMs = _uiState.value.playbackSelectedDateMs.takeIf { it > 0L }
+            ?: startOfDayMillis(System.currentTimeMillis())
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = currentDayMs
+            add(Calendar.DAY_OF_YEAR, deltaDays)
+        }
+        selectPlaybackDate(cal.timeInMillis)
+    }
+
+    fun cyclePlaybackSpeed() {
+        _uiState.update { state ->
+            val currentIdx = PLAYBACK_SPEED_STEPS.indexOfFirst { kotlin.math.abs(it - state.playbackSpeed) < 0.05f }
+            val nextSpeed = PLAYBACK_SPEED_STEPS[(currentIdx + 1) % PLAYBACK_SPEED_STEPS.size]
+            state.copy(playbackSpeed = nextSpeed)
+        }
+    }
+
+    fun togglePlaybackMute() {
+        _uiState.update { it.copy(isPlaybackMuted = !it.isPlaybackMuted) }
+    }
+
+    /** Tua kim phát tới mốc [targetEpochMs] bất kỳ trong ngày (hỗ trợ seek chính xác từng giây trong clip hoặc nhảy sang clip gần nhất). */
+    fun seekPlaybackToTime(targetEpochMs: Long, autoPlay: Boolean = true) {
+        val state = _uiState.value
+        val clips = state.playbackTimelineClips
+        val dayStartMs = state.playbackSelectedDateMs.takeIf { it > 0L }
+            ?: startOfDayMillis(System.currentTimeMillis())
+        val dayMaxMs = minOf(endOfDayMillis(dayStartMs), System.currentTimeMillis())
+        val clampedTargetMs = targetEpochMs.coerceIn(dayStartMs, dayMaxMs)
+
+        if (state.isPlaybackRecording) {
+            val recStart = state.playbackRecordingStartMs
+            if (clampedTargetMs < recStart - 1000L) {
+                cancelPlaybackRecording(silent = false, reason = PlaybackRecordingCancelReason.BACKWARD_SEEK)
+            } else if (clampedTargetMs > livePlaybackRecordingEndMs) {
+                livePlaybackRecordingEndMs = clampedTargetMs
+            }
+        }
+
+        if (clips.isEmpty()) {
+            livePlaybackCursorMs = clampedTargetMs
+            return
+        }
+
+        // Nếu người dùng kéo về trước mốc sớm nhất đã tải và máy chủ vẫn có thể còn clip cũ hơn trong ngày -> tải bổ sung
+        val earliestLoadedMs = clips.first().startMs
+        if (clampedTargetMs < earliestLoadedMs - PLAYBACK_SEGMENT_MERGE_GAP_MS &&
+            state.playbackDayHasOlderClips
+        ) {
+            livePlaybackCursorMs = clampedTargetMs
+            pendingOlderSeekTargetMs = clampedTargetMs
+            if (!state.isLoadingOlderClipsInDay) {
+                loadOlderClipsForSelectedDay(pendingSeekTargetMs = clampedTargetMs)
+            }
+            return
+        }
+
+        val resolved = resolveClipForTimestamp(clips, clampedTargetMs) ?: return
+        applyResolvedClipPlayback(
+            clip = resolved.first,
+            seekOffsetMs = resolved.second,
+            cursorEpochMs = resolved.first.startMs + resolved.second,
+            autoPlay = autoPlay
+        )
+    }
+
+    /** Chọn trực tiếp một clip cụ thể (từ dải khung giờ / danh sách mốc ghi hình). */
+    fun selectPlaybackClip(clip: PlaybackClipInterval) {
+        val state = _uiState.value
+        if (state.isPlaybackRecording) {
+            val recStart = state.playbackRecordingStartMs
+            if (clip.startMs < recStart - 1000L) {
+                cancelPlaybackRecording(silent = false, reason = PlaybackRecordingCancelReason.BACKWARD_SEEK)
+            } else if (clip.startMs > livePlaybackRecordingEndMs) {
+                livePlaybackRecordingEndMs = clip.startMs
+            }
+        }
+        val current = state.selectedPlaybackVideo
+        val isSame = current != null &&
+            current.videoLink == clip.video.videoLink &&
+            current.time == clip.video.time
+        if (isSame) {
+            setPlaybackPlaying(!state.isPlaybackPlaying)
+            return
+        }
+        applyResolvedClipPlayback(
+            clip = clip,
+            seekOffsetMs = 0L,
+            cursorEpochMs = clip.startMs,
+            autoPlay = true
+        )
+    }
+
+    /** Nhảy lùi/tiến nhanh [deltaMs] (vd. -15s / +15s) xuyên qua ranh giới giữa các đoạn clip 1 phút. */
+    fun jumpPlaybackBy(deltaMs: Long) {
+        val state = _uiState.value
+        val clips = state.playbackTimelineClips
+        if (clips.isEmpty()) return
+        val baseMs = livePlaybackCursorMs.takeIf { it > 0L }
+            ?: state.selectedPlaybackVideo?.epochMillis?.takeIf { it > 0L }
+            ?: clips.last().startMs
+        seekPlaybackToTime(baseMs + deltaMs, autoPlay = true)
+    }
+
+    /** Gọi khi đoạn clip hiện tại phát hết -> tự động chuyển liền mạch sang đoạn clip kế tiếp theo chiều thời gian. */
+    fun onPlaybackClipEnded() {
+        val state = _uiState.value
+        val current = activePlaybackVideo ?: state.selectedPlaybackVideo ?: return
+        val clips = state.playbackTimelineClips
+        val idx = clips.indexOfFirst {
+            it.video.videoLink == current.videoLink && it.video.time == current.time
+        }
+        if (state.isPlaybackRecording && !playbackRecordAutoStopInFlight) {
+            val finishedMs = clips.getOrNull(idx)?.endMs ?: livePlaybackCursorMs
+            if (finishedMs > livePlaybackRecordingEndMs) {
+                livePlaybackRecordingEndMs = finishedMs
+            }
+            val recordedSpan = livePlaybackRecordingEndMs - state.playbackRecordingStartMs
+            val nextClip = if (idx in 0 until clips.lastIndex) clips[idx + 1] else null
+            if (nextClip == null || recordedSpan >= PlaybackVideoClipper.MAX_RECORD_DURATION_MS) {
+                playbackRecordAutoStopInFlight = true
+                stopAndExportPlaybackRecording(
+                    hitMaxLimit = recordedSpan >= PlaybackVideoClipper.MAX_RECORD_DURATION_MS,
+                    hitEndOfData = nextClip == null
+                )
+                return
+            }
+            applyResolvedClipPlayback(
+                clip = nextClip,
+                seekOffsetMs = 0L,
+                cursorEpochMs = nextClip.startMs,
+                autoPlay = true
+            )
+            return
+        }
+        if (idx in 0 until clips.lastIndex) {
+            val nextClip = clips[idx + 1]
+            applyResolvedClipPlayback(
+                clip = nextClip,
+                seekOffsetMs = 0L,
+                cursorEpochMs = nextClip.startMs,
+                autoPlay = true
+            )
+        } else {
+            setPlaybackPlaying(false)
+        }
+    }
+
+    /** Cập nhật kim thời gian thực theo vị trí phát của ExoPlayer (chỉ ghi Compose State riêng, 0 recompose toàn màn hình). */
+    fun onPlaybackTimeUpdate(positionMs: Long) {
+        val current = activePlaybackVideo ?: _uiState.value.selectedPlaybackVideo ?: return
+        val startMs = current.epochMillis
+        if (startMs <= 0L) return
+        val state = _uiState.value
+        val clips = state.playbackTimelineClips
+        val activeInterval = clips.firstOrNull {
+            it.video.videoLink == current.videoLink && it.video.time == current.time
+        }
+        val nextCursor = startMs + positionMs.coerceAtLeast(0L)
+        val clampedCursor = if (activeInterval != null) {
+            nextCursor.coerceIn(activeInterval.startMs, activeInterval.endMs)
+        } else {
+            nextCursor
+        }
+        livePlaybackCursorMs = clampedCursor
+
+        if (state.isPlaybackRecording && !playbackRecordAutoStopInFlight) {
+            val recStart = state.playbackRecordingStartMs
+            if (recStart > 0L && clampedCursor >= recStart) {
+                if (clampedCursor > livePlaybackRecordingEndMs) {
+                    livePlaybackRecordingEndMs = clampedCursor
+                }
+                if (clampedCursor - recStart >= PlaybackVideoClipper.MAX_RECORD_DURATION_MS) {
+                    playbackRecordAutoStopInFlight = true
+                    stopAndExportPlaybackRecording(hitMaxLimit = true, hitEndOfData = false)
+                }
+            }
+        }
+    }
+
+    private fun isEnglishUi(): Boolean =
+        com.tenli.oneview.data.local.GlobalData.preferences
+            .getString("selected_language", "vi") == "en"
+
+    private fun resetPlaybackRecordingState() {
+        playbackRecordingCameraId = null
+        playbackRecordingDateMs = 0L
+        playbackRecordAutoStopInFlight = false
+        livePlaybackRecordingEndMs = 0L
+        _uiState.update {
+            if (!it.isPlaybackRecording && it.playbackRecordingStartMs == 0L) it
+            else it.copy(isPlaybackRecording = false, playbackRecordingStartMs = 0L)
+        }
+    }
+
+    /**
+     * Bắt đầu ghi hình trực tiếp từ thời điểm video Playback đang phát (đồng bộ `startLiveRecording` của `PlaybackPage.vue`).
+     */
+    fun startPlaybackRecording() {
+        val state = _uiState.value
+        if (state.isPlaybackRecording || state.isExportingPlaybackRecording) return
+        val camera = state.selectedCameras.getOrNull(0)?.camera ?: return
+        val activeVideo = activePlaybackVideo ?: state.selectedPlaybackVideo ?: return
+        val activeClip = state.playbackTimelineClips.firstOrNull {
+            it.video.videoLink == activeVideo.videoLink && it.video.time == activeVideo.time
+        }
+        val rawCursor = livePlaybackCursorMs
+        val startMs = when {
+            activeClip != null && rawCursor in activeClip.startMs..activeClip.endMs -> rawCursor
+            activeClip != null -> activeClip.startMs
+            rawCursor > 0L -> rawCursor
+            activeVideo.epochMillis > 0L -> activeVideo.epochMillis
+            else -> return
+        }
+
+        playbackRecordingCameraId = camera.id
+        playbackRecordingDateMs = state.playbackSelectedDateMs
+        playbackRecordAutoStopInFlight = false
+        livePlaybackRecordingEndMs = startMs
+        _uiState.update {
+            it.copy(
+                isPlaybackRecording = true,
+                playbackRecordingStartMs = startMs
+            )
+        }
+
+        // Tự động phát tiếp nếu video đang tạm dừng khi bấm Ghi hình
+        if (!activePlaybackPlaying) {
+            setPlaybackPlaying(true)
+        }
+
+        val startClock = formatTimelineClock(startMs)
+        val isEn = isEnglishUi()
+        MobileTopPopupManager.info(
+            if (isEn) "Recording started from $startClock" else "Bắt đầu ghi hình từ $startClock"
+        )
+    }
+
+    /**
+     * Hủy phiên ghi hình đang chạy (do người dùng bấm Hủy, tua ngược trước mốc bắt đầu, hoặc chuyển ngày/camera).
+     */
+    fun cancelPlaybackRecording(
+        silent: Boolean = false,
+        reason: PlaybackRecordingCancelReason = PlaybackRecordingCancelReason.USER
+    ) {
+        val wasActive = _uiState.value.isPlaybackRecording
+        resetPlaybackRecordingState()
+        if (wasActive && !silent) {
+            val isEn = isEnglishUi()
+            val text = when (reason) {
+                PlaybackRecordingCancelReason.BACKWARD_SEEK ->
+                    if (isEn) "Recording cancelled due to seeking before start time"
+                    else "Đã hủy ghi hình do tua ngược trước thời điểm bắt đầu"
+                PlaybackRecordingCancelReason.CONTEXT_SWITCH ->
+                    if (isEn) "Recording cancelled due to switching camera or date"
+                    else "Đã hủy ghi hình do chuyển camera hoặc ngày xem"
+                PlaybackRecordingCancelReason.USER ->
+                    if (isEn) "Recording cancelled" else "Đã hủy ghi hình"
+            }
+            MobileTopPopupManager.info(text)
+        }
+    }
+
+    /**
+     * Kết thúc phiên ghi hình, tải các đoạn clip nguồn trong khoảng `[startMs, endMs]`,
+     * cắt chính xác theo keyframe + nối lossless thành 1 tệp MP4 và lưu vào Thư viện Video.
+     */
+    fun stopAndExportPlaybackRecording(
+        hitMaxLimit: Boolean = false,
+        hitEndOfData: Boolean = false
+    ) {
+        val state = _uiState.value
+        if (!state.isPlaybackRecording || state.isExportingPlaybackRecording) return
+
+        val startMs = state.playbackRecordingStartMs
+        val liveMs = livePlaybackCursorMs
+        val endMs = maxOf(
+            livePlaybackRecordingEndMs,
+            if (startMs > 0L && liveMs >= startMs) liveMs else startMs
+        )
+        val cameraName = state.selectedCameras.getOrNull(0)?.camera?.name.orEmpty().ifBlank { "camera" }
+        val clipsSnapshot = state.playbackTimelineClips
+        val isEn = isEnglishUi()
+
+        resetPlaybackRecordingState()
+
+        if (startMs <= 0L || endMs - startMs < PlaybackVideoClipper.MIN_RECORD_DURATION_MS) {
+            MobileTopPopupManager.warning(
+                if (isEn) "Clip is too short, please play at least 1 second before stopping"
+                else "Đoạn video quá ngắn, vui lòng phát ít nhất 1 giây rồi kết thúc"
+            )
+            return
+        }
+
+        val specs = PlaybackVideoClipper.computeClipSegmentSpecs(
+            clips = clipsSnapshot,
+            startEpochMs = startMs,
+            endEpochMs = endMs
+        )
+        if (specs.isEmpty()) {
+            MobileTopPopupManager.error(
+                if (isEn) "No video data found in recorded range"
+                else "Không tìm thấy dữ liệu video trong đoạn vừa ghi"
+            )
+            return
+        }
+
+        val startClock = formatTimelineClock(startMs)
+        val endClock = formatTimelineClock(endMs)
+        val fileName = PlaybackVideoClipper.buildClipFileName(
+            cameraName = cameraName,
+            startEpochMs = startMs,
+            endEpochMs = endMs
+        )
+
+        _uiState.update { it.copy(isExportingPlaybackRecording = true) }
+        MobileTopPopupManager.info(
+            text = if (isEn) "Trimming & saving video ($startClock - $endClock)..."
+            else "Đang cắt và lưu đoạn video ($startClock - $endClock)...",
+            durationMs = 6000L
+        )
+
+        playbackRecordExportJob?.cancel()
+        playbackRecordExportJob = viewModelScope.launch(Dispatchers.IO) {
+            val workDir = java.io.File(app.cacheDir, "playback_clip_work/${System.currentTimeMillis()}")
+            try {
+                workDir.mkdirs()
+                val downloadedSegments = ArrayList<Pair<java.io.File, com.tenli.oneview.ui.utils.PlaybackClipSegmentSpec>>(specs.size)
+                for (i in specs.indices) {
+                    val spec = specs[i]
+                    val segFile = java.io.File(workDir, "seg_$i.mp4")
+                    val ok = MediaActionHelper.downloadVideoToFile(spec.videoUrl, segFile)
+                    if (ok && segFile.exists() && segFile.length() > 0L) {
+                        downloadedSegments.add(segFile to spec)
+                    }
+                }
+
+                if (downloadedSegments.isEmpty()) {
+                    withContext(Dispatchers.Main.immediate) {
+                        MobileTopPopupManager.error(
+                            if (isEn) "Failed to download video data for trimming"
+                            else "Không thể lấy dữ liệu video để cắt"
+                        )
+                    }
+                    return@launch
+                }
+
+                val outFile = java.io.File(workDir, "clipped_output.mp4")
+                var skippedIncompatibleCount = 0
+                var usedSingleClipFallback = false
+                var savedToGallery = false
+
+                try {
+                    val muxResult = PlaybackVideoClipper.clipAndConcatMp4Files(
+                        segmentFiles = downloadedSegments,
+                        outputFile = outFile,
+                        isCancelled = { !coroutineContext[Job]!!.isActive }
+                    )
+                    skippedIncompatibleCount = muxResult.skippedIncompatibleCount
+                    savedToGallery = MediaActionHelper.saveLocalVideoFileToGallery(app, muxResult.outputFile, fileName)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: InterruptedException) {
+                    throw CancellationException("Clip export cancelled")
+                } catch (_: Throwable) {
+                    // Fallback giống PlaybackPage.vue: nếu chỉ có 1 clip nguồn và không cắt được -> lưu nguyên clip gốc
+                    if (downloadedSegments.size == 1) {
+                        usedSingleClipFallback = true
+                        savedToGallery = MediaActionHelper.saveLocalVideoFileToGallery(
+                            context = app,
+                            sourceFile = downloadedSegments[0].first,
+                            fileName = fileName
+                        )
+                    } else {
+                        savedToGallery = false
+                    }
+                }
+
+                withContext(Dispatchers.Main.immediate) {
+                    when {
+                        !savedToGallery -> MobileTopPopupManager.error(
+                            if (isEn) "Failed to trim and save recorded video"
+                            else "Lỗi khi cắt và lưu đoạn video đã ghi"
+                        )
+                        usedSingleClipFallback -> MobileTopPopupManager.warning(
+                            if (isEn) "Could not trim this stream precisely; saved the full source clip to Gallery"
+                            else "Không thể cắt chính xác định dạng luồng này, đã lưu toàn bộ đoạn clip gốc vào Thư viện"
+                        )
+                        skippedIncompatibleCount > 0 -> MobileTopPopupManager.warning(
+                            if (isEn) "Saved video (skipped main/sub resolution transition segments that cannot be stitched)"
+                            else "Đã lưu đoạn video vào Thư viện (bỏ qua phần chuyển đổi độ phân giải main/sub)"
+                        )
+                        hitMaxLimit -> MobileTopPopupManager.warning(
+                            if (isEn) "Reached 30-minute limit and saved video to Gallery"
+                            else "Đã đạt giới hạn ghi tối đa 30 phút và tự động lưu vào Thư viện"
+                        )
+                        hitEndOfData -> MobileTopPopupManager.success(
+                            if (isEn) "Reached end of recordings and saved video to Gallery"
+                            else "Đã phát hết dữ liệu ghi hình và tự động lưu vào Thư viện"
+                        )
+                        else -> MobileTopPopupManager.success(
+                            if (isEn) "Saved video ($startClock - $endClock) to Gallery"
+                            else "Đã cắt và lưu video ($startClock - $endClock) vào Thư viện"
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                withContext(Dispatchers.Main.immediate) {
+                    MobileTopPopupManager.error(
+                        if (isEn) "Failed to trim and save recorded video"
+                        else "Lỗi khi cắt và lưu đoạn video đã ghi"
+                    )
+                }
+            } finally {
+                runCatching { workDir.deleteRecursively() }
+                withContext(Dispatchers.Main.immediate) {
+                    _uiState.update { it.copy(isExportingPlaybackRecording = false) }
+                }
+            }
+        }
+    }
+
+    private fun applyResolvedClipPlayback(
+        clip: PlaybackClipInterval,
+        seekOffsetMs: Long,
+        cursorEpochMs: Long,
+        autoPlay: Boolean
+    ) {
+        val safeOffset = seekOffsetMs.coerceIn(0L, (clip.durationMs - 1000L).coerceAtLeast(0L))
+        val current = activePlaybackVideo ?: _uiState.value.selectedPlaybackVideo
+        val isSameVideo = current != null &&
+            current.videoLink == clip.video.videoLink &&
+            current.time == clip.video.time
+
+        pendingOlderSeekTargetMs = null
+        livePlaybackCursorMs = cursorEpochMs
+        activePlaybackVideo = clip.video
+        activePlaybackPlaying = autoPlay
+
+        if (isSameVideo) {
+            val req = playbackSeekToken.incrementAndGet() to safeOffset
+            _uiState.update {
+                it.copy(
+                    playbackChannel = clip.channel,
+                    selectedPlaybackVideo = clip.video,
+                    isPlaybackPlaying = autoPlay,
+                    playbackSeekRequest = req
+                )
+            }
+        } else {
+            activePlaybackInitialSeekMs = safeOffset
+            _uiState.update {
+                it.copy(
+                    playbackChannel = clip.channel,
+                    selectedPlaybackVideo = clip.video,
+                    isPlaybackPlaying = autoPlay,
+                    playbackInitialSeekMs = safeOffset,
+                    playbackSeekRequest = null
+                )
+            }
+        }
+    }
+
+    private fun playbackTimelineDayCacheKey(cameraId: Int, dayStartMs: Long): String =
+        "${cameraId}_${formatDateKey(dayStartMs)}"
+
+    private fun getPlaybackTimelineDayCache(
+        cameraId: Int,
+        dayStartMs: Long
+    ): PlaybackTimelineDayState? {
+        if (cameraId <= 0) return null
+        val key = playbackTimelineDayCacheKey(cameraId, dayStartMs)
+        val entry = playbackTimelineDayCache.get(key) ?: return null
+        if (System.currentTimeMillis() - entry.updatedAt > PLAYBACK_SESSION_CACHE_TTL_MS) {
+            playbackTimelineDayCache.remove(key)
+            return null
+        }
+        return entry
+    }
+
+    private fun putPlaybackTimelineDayCache(
+        cameraId: Int,
+        dayStartMs: Long,
+        state: PlaybackTimelineDayState
+    ) {
+        if (cameraId <= 0) return
+        val key = playbackTimelineDayCacheKey(cameraId, dayStartMs)
+        playbackTimelineDayCache.put(key, state)
+    }
+
+    private suspend fun fetchSingleChannelVmsVideos(
+        cameraId: Int,
+        fromMs: Long,
+        toMs: Long,
+        channel: String,
+        batchCount: Int
+    ): SingleChannelFetchResult {
+        val fromStr = formatVideoQueryTime(fromMs)
+        val toStr = formatVideoQueryTime(toMs)
+        val result = safeApiCall {
+            monitorRepository.getVideoList(
+                camera = cameraId,
+                count = batchCount,
+                from = fromStr,
+                to = toStr,
+                channel = channel
+            )
+        }
+        val response = result.getOrNull()
+        if (response == null) {
+            return SingleChannelFetchResult(
+                videos = emptyList(),
+                rawCount = 0,
+                isSuccess = false,
+                isNetworkError = true,
+                error = result.exceptionOrNull()
+            )
+        }
+        if (!response.isSuccessful) {
+            return SingleChannelFetchResult(
+                videos = emptyList(),
+                rawCount = 0,
+                isSuccess = false,
+                isNetworkError = false,
+                error = IllegalStateException("HTTP ${response.code()}")
+            )
+        }
+        val rawVideos = response.body().orEmpty()
+        val normalized = rawVideos.map { normalizeVideoModel(it, streamChannel = channel) }
+        return SingleChannelFetchResult(
+            videos = normalized,
+            rawCount = rawVideos.size,
+            isSuccess = true,
+            isNetworkError = false
+        )
+    }
+
+    /**
+     * Tải toàn bộ mốc ghi hình của 1 ngày ([dayStartMs]) cho giao diện Playback dạng Timeline 24h.
+     * Đồng bộ logic linh hoạt của `PlaybackPage.vue`:
+     * - Luôn ưu tiên lấy luồng `main` trước.
+     * - Nếu luồng `main` không có dữ liệu (cả ngày hoặc khoảng trống >= 90s), tự động lấy luồng `sub` để bù đắp liền mạch.
+     */
+    fun fetchPlaybackTimelineForDate(
+        dayStartMs: Long = _uiState.value.playbackSelectedDateMs.takeIf { it > 0L }
+            ?: startOfDayMillis(System.currentTimeMillis()),
+        isBackgroundPrewarm: Boolean = false,
+        preserveCursorMs: Long? = null,
+        forceRefresh: Boolean = false
+    ) {
+        val camera = _uiState.value.selectedCameras.getOrNull(0)?.camera ?: return
+        val normalizedDayStartMs = startOfDayMillis(dayStartMs)
+
+        if (!isBackgroundPrewarm) {
+            playbackPrewarmJob?.cancel()
+            playbackPrewarmJob = null
+        }
+        playbackFetchJob?.cancel()
+        playbackOlderInDayJob?.cancel()
+        pendingOlderSeekTargetMs = null
+
+        val nowMs = System.currentTimeMillis()
+        val isTodayDate = normalizedDayStartMs == startOfDayMillis(nowMs)
+        val cached = getPlaybackTimelineDayCache(camera.id, normalizedDayStartMs)
+        val hasCached = cached != null
+        val isCacheFresh = cached != null &&
+            (!isTodayDate || (nowMs - cached.updatedAt) < PLAYBACK_TODAY_CACHE_TTL_MS)
+
+        var resolvedAutoVideo: VideoModel? = null
+        var resolvedAutoSeekMs = 0L
+        var resolvedAutoPlaying = false
+        var resolvedCursor = livePlaybackCursorMs
+
+        _uiState.update { state ->
+            val cachedClips = cached?.clips ?: emptyList()
+            val isPlaybackStage = state.cameraStageMode == CameraDetailTab.PLAYBACK
+            val resolvedPair = if (isPlaybackStage && cachedClips.isNotEmpty()) {
+                if (preserveCursorMs != null) {
+                    resolveClipForTimestamp(cachedClips, preserveCursorMs)
+                } else {
+                    cachedClips.last() to 0L
+                }
+            } else {
+                null
+            }
+            val nextVideo = if (isPlaybackStage) resolvedPair?.first?.video else null
+            val nextSeek = resolvedPair?.second ?: 0L
+            val nextPlaying = isPlaybackStage && nextVideo != null
+            val nextChan = resolvedPair?.first?.channel
+                ?: cachedClips.lastOrNull()?.channel
+                ?: PlaybackTimelineEngine.CHANNEL_MAIN
+            resolvedAutoVideo = nextVideo
+            resolvedAutoSeekMs = nextSeek
+            resolvedAutoPlaying = nextPlaying
+            if (resolvedPair != null) {
+                resolvedCursor = resolvedPair.first.startMs + nextSeek
+            } else if (!hasCached) {
+                resolvedCursor = minOf(endOfDayMillis(normalizedDayStartMs), nowMs)
+            }
+            state.copy(
+                playbackSelectedDateMs = normalizedDayStartMs,
+                playbackChannel = nextChan,
+                playbackTimelineClips = cachedClips,
+                playbackTimelineSegments = cached?.segments ?: emptyList(),
+                playbackHourBuckets = cached?.hourBuckets ?: emptyList(),
+                playbackDayHasOlderClips = cached?.hasOlderClips ?: false,
+                isLoadingPlaybacks = !isBackgroundPrewarm && !hasCached,
+                isLoadingOlderClipsInDay = false,
+                selectedPlaybackVideo = nextVideo,
+                isPlaybackPlaying = nextPlaying,
+                playbackInitialSeekMs = nextSeek,
+                playbackSeekRequest = null
+            )
+        }
+        if (_uiState.value.cameraStageMode == CameraDetailTab.PLAYBACK) {
+            activePlaybackVideo = resolvedAutoVideo
+            activePlaybackPlaying = resolvedAutoPlaying
+            activePlaybackInitialSeekMs = resolvedAutoSeekMs
+            livePlaybackCursorMs = resolvedCursor
+        }
+
+        val freshCached = if (!forceRefresh && isCacheFresh) cached else null
+        if (freshCached != null) {
+            playbackLoadedForCameraId = camera.id
+            if (freshCached.hasOlderClips) {
+                loadOlderClipsForSelectedDay()
+            }
+            return
+        }
+
+        playbackFetchJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val queryStartNowMs = System.currentTimeMillis()
+                val fullDayEndMs = endOfDayMillis(normalizedDayStartMs)
+                val dayBoundEndMs = minOf(fullDayEndMs, queryStartNowMs)
+                val baseState = if (forceRefresh || (isTodayDate && !isCacheFresh)) null else cached
+
+                val batchRes = PlaybackTimelineEngine.fetchFlexibleBatch(
+                    dayStartMs = normalizedDayStartMs,
+                    dayEndMs = fullDayEndMs,
+                    fromMs = normalizedDayStartMs,
+                    toMs = dayBoundEndMs,
+                    batchCount = PLAYBACK_TIMELINE_DAY_COUNT,
+                    existingState = baseState,
+                    nowMs = queryStartNowMs
+                ) { qFromMs, qToMs, qChannel, qCount ->
+                    fetchSingleChannelVmsVideos(
+                        cameraId = camera.id,
+                        fromMs = qFromMs,
+                        toMs = qToMs,
+                        channel = qChannel,
+                        batchCount = qCount
+                    )
+                }
+
+                if (!batchRes.isSuccess) {
+                    withContext(Dispatchers.Main.immediate) {
+                        _uiState.update { cur ->
+                            if (cur.selectedCameras.getOrNull(0)?.camera?.id != camera.id ||
+                                cur.playbackSelectedDateMs != normalizedDayStartMs
+                            ) {
+                                return@update cur
+                            }
+                            cur.copy(
+                                isLoadingPlaybacks = false,
+                                error = batchRes.error?.toUserFriendlyMessage()?.takeIf { it.isNotEmpty() } ?: cur.error
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                val mergeNowMs = System.currentTimeMillis()
+                val mergedState = withContext(Dispatchers.Default) {
+                    PlaybackTimelineEngine.mergeVideosIntoDayState(
+                        existing = baseState,
+                        incoming = batchRes.videos,
+                        dayStartMs = normalizedDayStartMs,
+                        dayEndMs = fullDayEndMs,
+                        nowMs = mergeNowMs,
+                        dayBoundEndMs = dayBoundEndMs,
+                        newScannedRange = batchRes.scannedRange,
+                        mainScannedRange = batchRes.mainScannedRange,
+                        subScannedRange = batchRes.subScannedRange
+                    )
+                }
+
+                putPlaybackTimelineDayCache(
+                    cameraId = camera.id,
+                    dayStartMs = normalizedDayStartMs,
+                    state = mergedState
+                )
+
+                withContext(Dispatchers.Main.immediate) {
+                    val curSnap = _uiState.value
+                    if (curSnap.selectedCameras.getOrNull(0)?.camera?.id != camera.id ||
+                        curSnap.playbackSelectedDateMs != normalizedDayStartMs
+                    ) {
+                        return@withContext
+                    }
+                    playbackLoadedForCameraId = camera.id
+
+                    var nextActiveVideo: VideoModel? = activePlaybackVideo
+                    var nextActivePlaying = activePlaybackPlaying
+                    var nextActiveSeek = activePlaybackInitialSeekMs
+                    var nextCursor = livePlaybackCursorMs
+
+                    _uiState.update { state ->
+                        val isPlaybackStage = state.cameraStageMode == CameraDetailTab.PLAYBACK
+                        val currentStillValid = state.selectedPlaybackVideo != null &&
+                            mergedState.clips.any {
+                                it.video.videoLink == state.selectedPlaybackVideo.videoLink &&
+                                    it.video.time == state.selectedPlaybackVideo.time
+                            }
+                        val resolvedPair = when {
+                            !isPlaybackStage || mergedState.clips.isEmpty() -> null
+                            currentStillValid -> null
+                            preserveCursorMs != null -> resolveClipForTimestamp(mergedState.clips, preserveCursorMs)
+                            else -> mergedState.clips.last() to 0L
+                        }
+                        val targetVideo = when {
+                            !isPlaybackStage -> null
+                            currentStillValid -> state.selectedPlaybackVideo
+                            else -> resolvedPair?.first?.video
+                        }
+                        val targetSeek = if (currentStillValid) state.playbackInitialSeekMs else (resolvedPair?.second ?: 0L)
+                        val targetPlaying = when {
+                            !isPlaybackStage || targetVideo == null -> false
+                            currentStillValid -> state.isPlaybackPlaying
+                            else -> true
+                        }
+                        val targetChannel = targetVideo?.let(PlaybackTimelineEngine::inferClipChannel)
+                            ?: mergedState.clips.lastOrNull()?.channel
+                            ?: PlaybackTimelineEngine.CHANNEL_MAIN
+                        nextActiveVideo = targetVideo
+                        nextActivePlaying = targetPlaying
+                        nextActiveSeek = targetSeek
+                        if (!currentStillValid) {
+                            nextCursor = resolvedPair?.let { it.first.startMs + targetSeek }
+                                ?: mergedState.clips.lastOrNull()?.startMs
+                                ?: minOf(fullDayEndMs, mergeNowMs)
+                        }
+                        state.copy(
+                            playbackChannel = targetChannel,
+                            playbackTimelineClips = mergedState.clips,
+                            playbackTimelineSegments = mergedState.segments,
+                            playbackHourBuckets = mergedState.hourBuckets,
+                            playbackDayHasOlderClips = mergedState.hasOlderClips,
+                            isLoadingPlaybacks = false,
+                            selectedPlaybackVideo = targetVideo,
+                            isPlaybackPlaying = targetPlaying,
+                            playbackInitialSeekMs = targetSeek,
+                            playbackSeekRequest = if (currentStillValid) state.playbackSeekRequest else null
+                        )
+                    }
+                    if (_uiState.value.cameraStageMode == CameraDetailTab.PLAYBACK) {
+                        activePlaybackVideo = nextActiveVideo
+                        activePlaybackPlaying = nextActivePlaying
+                        activePlaybackInitialSeekMs = nextActiveSeek
+                        if (nextCursor > 0L) {
+                            livePlaybackCursorMs = nextCursor
+                        }
+                    }
+                    // Nếu máy chủ giới hạn mỗi request (vd. 500/1000 đoạn) -> tự tải ngầm các khoảng cũ hơn để lấp đầy thước 24h
+                    if (mergedState.hasOlderClips) {
+                        loadOlderClipsForSelectedDay()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main.immediate) {
+                    _uiState.update { it.copy(isLoadingPlaybacks = false) }
+                }
+            }
+        }
+    }
+
+    /** Tải cuốn chiếu các khoảng chưa quét cũ hơn trong cùng ngày (ưu tiên main, tự động bù sub cho các khoảng trống). */
+    fun loadOlderClipsForSelectedDay(pendingSeekTargetMs: Long? = null) {
+        val state = _uiState.value
+        val camera = state.selectedCameras.getOrNull(0)?.camera ?: return
+        val dayStartMs = state.playbackSelectedDateMs.takeIf { it > 0L } ?: return
+        if (pendingSeekTargetMs != null) {
+            pendingOlderSeekTargetMs = pendingSeekTargetMs
+        }
+        if (state.isLoadingOlderClipsInDay || !state.playbackDayHasOlderClips) return
+
+        val initialCached = getPlaybackTimelineDayCache(camera.id, dayStartMs) ?: return
+        val fullDayEndMs = endOfDayMillis(dayStartMs)
+        val dayBoundEndMs = minOf(
+            fullDayEndMs,
+            initialCached.scannedRanges.maxOfOrNull { it.endMs } ?: System.currentTimeMillis()
+        )
+        if (PlaybackTimelineEngine.findNextUnloadedGap(initialCached.scannedRanges, dayStartMs, dayBoundEndMs) == null) {
+            _uiState.update { it.copy(playbackDayHasOlderClips = false) }
+            return
+        }
+
+        _uiState.update { it.copy(isLoadingOlderClipsInDay = true) }
+        playbackOlderInDayJob?.cancel()
+        playbackOlderInDayJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                for (step in 0 until PLAYBACK_BACKFILL_MAX_LOOPS) {
+                    val curSnap = _uiState.value
+                    if (curSnap.selectedCameras.getOrNull(0)?.camera?.id != camera.id ||
+                        curSnap.playbackSelectedDateMs != dayStartMs
+                    ) {
+                        return@launch
+                    }
+                    val latestState = getPlaybackTimelineDayCache(camera.id, dayStartMs) ?: break
+                    val gap = PlaybackTimelineEngine.findNextUnloadedGap(
+                        scannedRanges = latestState.scannedRanges,
+                        minMs = dayStartMs,
+                        maxMs = dayBoundEndMs
+                    ) ?: break
+
+                    val queryToMs = maxOf(gap.startMs, gap.endMs - 1000L)
+                    val batchRes = PlaybackTimelineEngine.fetchFlexibleBatch(
+                        dayStartMs = dayStartMs,
+                        dayEndMs = fullDayEndMs,
+                        fromMs = gap.startMs,
+                        toMs = queryToMs,
+                        batchCount = PLAYBACK_TIMELINE_DAY_COUNT,
+                        existingState = latestState
+                    ) { qFromMs, qToMs, qChannel, qCount ->
+                        fetchSingleChannelVmsVideos(
+                            cameraId = camera.id,
+                            fromMs = qFromMs,
+                            toMs = qToMs,
+                            channel = qChannel,
+                            batchCount = qCount
+                        )
+                    }
+                    if (!batchRes.isSuccess) {
+                        break
+                    }
+
+                    val normalizedRange = PlaybackTimeInterval(
+                        startMs = batchRes.scannedRange.startMs,
+                        endMs = maxOf(batchRes.scannedRange.endMs, gap.endMs)
+                    )
+                    val mergedState = withContext(Dispatchers.Default) {
+                        PlaybackTimelineEngine.mergeVideosIntoDayState(
+                            existing = latestState,
+                            incoming = batchRes.videos,
+                            dayStartMs = dayStartMs,
+                            dayEndMs = fullDayEndMs,
+                            nowMs = System.currentTimeMillis(),
+                            dayBoundEndMs = dayBoundEndMs,
+                            newScannedRange = normalizedRange,
+                            mainScannedRange = batchRes.mainScannedRange,
+                            subScannedRange = batchRes.subScannedRange
+                        )
+                    }
+
+                    val nextGap = PlaybackTimelineEngine.findNextUnloadedGap(
+                        scannedRanges = mergedState.scannedRanges,
+                        minMs = dayStartMs,
+                        maxMs = dayBoundEndMs
+                    )
+                    val stalled = nextGap != null && nextGap == gap
+                    val committedState = if (stalled) {
+                        mergedState.copy(hasOlderClips = false)
+                    } else {
+                        mergedState
+                    }
+
+                    putPlaybackTimelineDayCache(
+                        cameraId = camera.id,
+                        dayStartMs = dayStartMs,
+                        state = committedState
+                    )
+
+                    withContext(Dispatchers.Main.immediate) {
+                        val cur = _uiState.value
+                        if (cur.selectedCameras.getOrNull(0)?.camera?.id != camera.id ||
+                            cur.playbackSelectedDateMs != dayStartMs
+                        ) {
+                            return@withContext
+                        }
+                        val hasMoreSteps = committedState.hasOlderClips && step + 1 < PLAYBACK_BACKFILL_MAX_LOOPS
+                        _uiState.update {
+                            it.copy(
+                                playbackTimelineClips = committedState.clips,
+                                playbackTimelineSegments = committedState.segments,
+                                playbackHourBuckets = committedState.hourBuckets,
+                                playbackDayHasOlderClips = committedState.hasOlderClips,
+                                isLoadingOlderClipsInDay = hasMoreSteps
+                            )
+                        }
+                        val pendingTarget = pendingOlderSeekTargetMs
+                        if (pendingTarget != null && committedState.clips.isNotEmpty()) {
+                            val reachedTarget = pendingTarget >= committedState.clips.first().startMs || !committedState.hasOlderClips
+                            if (reachedTarget) {
+                                pendingOlderSeekTargetMs = null
+                                val resolved = resolveClipForTimestamp(committedState.clips, pendingTarget)
+                                if (resolved != null) {
+                                    applyResolvedClipPlayback(
+                                        clip = resolved.first,
+                                        seekOffsetMs = resolved.second,
+                                        cursorEpochMs = resolved.first.startMs + resolved.second,
+                                        autoPlay = true
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!committedState.hasOlderClips) {
+                        break
+                    }
+                    delay(PLAYBACK_BACKFILL_STEP_DELAY_MS)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Giữ playbackDayHasOlderClips hiện tại để người dùng có thể nhấn tải lại nếu muốn
+            } finally {
+                withContext(Dispatchers.Main.immediate) {
+                    val cur = _uiState.value
+                    if (cur.selectedCameras.getOrNull(0)?.camera?.id == camera.id &&
+                        cur.playbackSelectedDateMs == dayStartMs
+                    ) {
+                        _uiState.update { it.copy(isLoadingOlderClipsInDay = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Tìm clip chứa [targetMs] bằng tìm kiếm nhị phân O(log N); nếu rơi vào khoảng trống giữa các đoạn,
+     * ưu tiên bắt vào clip gần nhất phía trước (trong vòng 20 phút) hoặc clip gần nhất toàn ngày.
+     */
+    private fun resolveClipForTimestamp(
+        clips: List<PlaybackClipInterval>,
+        targetMs: Long
+    ): Pair<PlaybackClipInterval, Long>? {
+        if (clips.isEmpty()) return null
+        if (targetMs <= clips.first().startMs) return clips.first() to 0L
+        if (targetMs >= clips.last().endMs) {
+            val last = clips.last()
+            return last to 0L
+        }
+
+        var low = 0
+        var high = clips.lastIndex
+        var candidateIdx = 0
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val clip = clips[mid]
+            when {
+                targetMs < clip.startMs -> high = mid - 1
+                targetMs > clip.endMs -> {
+                    candidateIdx = mid
+                    low = mid + 1
+                }
+                else -> {
+                    val offset = (targetMs - clip.startMs).coerceIn(0L, (clip.durationMs - 1000L).coerceAtLeast(0L))
+                    return clip to offset
+                }
+            }
+        }
+
+        // targetMs nằm trong khoảng trống giữa clips[candidateIdx] và clips[candidateIdx + 1]
+        val prev = clips[candidateIdx]
+        val next = clips.getOrNull(candidateIdx + 1)
+        if (next != null) {
+            val distForward = next.startMs - targetMs
+            val distBackward = targetMs - prev.endMs
+            if (distForward <= 20 * 60_000L && distForward <= distBackward * 2L) {
+                return next to 0L
+            }
+            return if (distForward <= distBackward) next to 0L else prev to 0L
+        }
+        return prev to 0L
     }
 
     fun selectPlaybackVideo(video: VideoModel?) {
@@ -2646,7 +3748,11 @@ class MonitorViewModel(
                 } else {
                     resolvedVideo = video
                     resolvedPlaying = true
-                    state.copy(selectedPlaybackVideo = video, isPlaybackPlaying = true)
+                    state.copy(
+                        playbackChannel = PlaybackTimelineEngine.inferClipChannel(video),
+                        selectedPlaybackVideo = video,
+                        isPlaybackPlaying = true
+                    )
                 }
             }
         }
@@ -2672,11 +3778,22 @@ class MonitorViewModel(
     }
 
     /**
-     * Đồng bộ `fetchVideosActual()` + `fetchDaysBatch()` trong `PlaybackPage.vue` (khi `playbackSource === 'vms'`):
-     * Chỉ gọi `GET /VMS/api/VideoList` theo `camera.id`, `count`, `from`, `to`, `channel` (`main` | `sub`).
+     * Đồng bộ logic linh hoạt của `PlaybackPage.vue` (khi `playbackSource === 'vms'`):
+     * Luôn ưu tiên lấy luồng `main` trước và tự động bù luồng `sub` ở các khoảng thời gian không có `main`.
      * Tuyệt đối không gọi bất kỳ API nào của NVR.
      */
     fun fetchCameraPlaybacks(isBackgroundPrewarm: Boolean = false) {
+        val stateSnapshot = _uiState.value
+        val dayStartMs = stateSnapshot.playbackSelectedDateMs.takeIf { it > 0L }
+            ?: startOfDayMillis(System.currentTimeMillis())
+        fetchPlaybackTimelineForDate(
+            dayStartMs = dayStartMs,
+            isBackgroundPrewarm = isBackgroundPrewarm
+        )
+    }
+
+    @Suppress("unused")
+    private fun fetchCameraPlaybacksLegacy(isBackgroundPrewarm: Boolean = false) {
         val stateSnapshot = _uiState.value
         val camera = stateSnapshot.selectedCameras.getOrNull(0)?.camera ?: return
         val channel = stateSnapshot.playbackChannel
@@ -2894,7 +4011,7 @@ class MonitorViewModel(
                             emptyList()
                         }
 
-                        val normalizedVideos = rawVideos.map(::normalizeVideoModel)
+                        val normalizedVideos = rawVideos.map { normalizeVideoModel(it, streamChannel = channel) }
 
                         PlaybackDayGroup(
                             dateKey = dateKey,
@@ -3108,7 +4225,7 @@ class MonitorViewModel(
                 }
 
                 val rawVideos = response.body().orEmpty()
-                val newVideos = rawVideos.map(::normalizeVideoModel)
+                val newVideos = rawVideos.map { normalizeVideoModel(it, streamChannel = channel) }
 
                 var updatedGroups: List<PlaybackDayGroup>? = null
                 var latestHasMoreDays = false

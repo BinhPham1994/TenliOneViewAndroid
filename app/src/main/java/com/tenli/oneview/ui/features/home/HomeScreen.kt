@@ -87,9 +87,13 @@ import com.tenli.oneview.data.local.UserPermissionManager
 import com.tenli.oneview.data.local.UserSession
 import com.tenli.oneview.model.network.CameraModel
 import com.tenli.oneview.model.network.EventData
+import com.tenli.oneview.ui.component.ActiveFilterChipItem
+import com.tenli.oneview.ui.component.ActiveFilterChipsRow
 import com.tenli.oneview.ui.component.CardPressIndication
 import com.tenli.oneview.ui.component.MobileEventCard
+import com.tenli.oneview.ui.component.MobileFilterBottomSheet
 import com.tenli.oneview.ui.component.MobileSectionHeader
+import com.tenli.oneview.ui.component.MobileTopActionButton
 import com.tenli.oneview.ui.component.MobileTopBar
 import com.tenli.oneview.ui.component.MobileTopPopupManager
 import com.tenli.oneview.ui.component.rememberIsEnglish
@@ -146,6 +150,7 @@ fun HomeScreen(
     val isEn = rememberIsEnglish()
     val spacing = MaterialTheme.spacing
     val colors = MaterialTheme.appColors
+    var showFilterSheet by remember { mutableStateOf(false) }
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val density = LocalDensity.current
     val containerWidthPx = LocalWindowInfo.current.containerSize.width
@@ -208,9 +213,37 @@ fun HomeScreen(
             }
         }
     }
-    val sharedShimmerProgress = rememberShimmerProgressState(enabled = isTabActive)
+    val hasVisibleShimmer = (uiState.isLoading && uiState.recentEvents.isEmpty()) ||
+        uiState.loadingAiModuleTypes.isNotEmpty()
+    val sharedShimmerProgress = rememberShimmerProgressState(enabled = isTabActive && hasVisibleShimmer)
 
     val recentFiveEvents = uiState.recentEvents
+    val hasActiveFilter = uiState.selectedFilter != TimeFilter.TODAY
+    val activeFilterChips = remember(
+        uiState.selectedFilter,
+        uiState.customDateStartMs,
+        uiState.customRangeFromMs,
+        uiState.customRangeToMs,
+        isEn
+    ) {
+        if (uiState.selectedFilter == TimeFilter.TODAY) {
+            emptyList()
+        } else {
+            listOf(
+                ActiveFilterChipItem(
+                    key = "home_time_${uiState.selectedFilter.name}",
+                    label = TimeFilter.formatDisplayLabel(
+                        filter = uiState.selectedFilter,
+                        isEn = isEn,
+                        customDateStartMs = uiState.customDateStartMs,
+                        customRangeFromMs = uiState.customRangeFromMs,
+                        customRangeToMs = uiState.customRangeToMs
+                    ),
+                    onRemove = { viewModel.setTimeFilter(TimeFilter.TODAY) }
+                )
+            )
+        }
+    }
 
     val handleViewAllEvents: () -> Unit = remember {
         { currentOnNavigateToEvents(currentSelectedFilter, currentSelectedServiceId, null) }
@@ -249,7 +282,30 @@ fun HomeScreen(
             .background(colors.pageBg)
     ) {
         MobileTopBar(
-            title = stringResource(id = R.string.tab_home)
+            title = stringResource(id = R.string.tab_home),
+            rightAction = {
+                MobileTopActionButton(
+                    icon = LucideIcons.ListFilter,
+                    contentDescription = stringResource(id = R.string.filter_title),
+                    hasActiveDot = hasActiveFilter,
+                    onClick = {
+                        when (uiState.selectedFilter) {
+                            TimeFilter.CUSTOM_DATE -> TimeFilter.setCustomDate(uiState.customDateStartMs)
+                            TimeFilter.CUSTOM_RANGE -> TimeFilter.setCustomRange(
+                                uiState.customRangeFromMs,
+                                uiState.customRangeToMs
+                            )
+                            else -> Unit
+                        }
+                        showFilterSheet = true
+                    }
+                )
+            }
+        )
+
+        ActiveFilterChipsRow(
+            chips = activeFilterChips,
+            onClearAll = viewModel::resetFilters
         )
 
         PullToRefreshBox(
@@ -290,8 +346,14 @@ fun HomeScreen(
                     val hasOfflineCameras = totalCameras > 0 && uiState.onlineCamerasCount < totalCameras
 
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        val overviewTitle = when (uiState.selectedFilter) {
+                            TimeFilter.TODAY -> if (isEn) "Today's overview" else "Tổng quan hôm nay"
+                            TimeFilter.YESTERDAY -> if (isEn) "Yesterday's overview" else "Tổng quan hôm qua"
+                            TimeFilter.LAST_7_DAYS -> if (isEn) "Last 7 days overview" else "Tổng quan 7 ngày qua"
+                            TimeFilter.CUSTOM_DATE, TimeFilter.CUSTOM_RANGE -> if (isEn) "Overview" else "Tổng quan"
+                        }
                         MobileSectionHeader(
-                            title = if (isEn) "Today's overview" else "Tổng quan hôm nay"
+                            title = overviewTitle
                         )
 
                         Column(
@@ -407,6 +469,21 @@ fun HomeScreen(
             }
         }
     }
+
+    if (showFilterSheet) {
+        MobileFilterBottomSheet(
+            showScope = false,
+            showTime = true,
+            showCamera = false,
+            showEventType = false,
+            selectedTimeFilter = uiState.selectedFilter,
+            onApply = { _, timeFilter, _, _ ->
+                viewModel.setTimeFilter(timeFilter)
+            },
+            onReset = viewModel::resetFilters,
+            onDismiss = { showFilterSheet = false }
+        )
+    }
 }
 
 /**
@@ -458,7 +535,7 @@ private fun HomeRecentEventsCarouselSection(
                     .padding(horizontal = spacing.space10)
                     .aspectRatio(HOME_CAROUSEL_ASPECT_RATIO)
                     .clip(cardShape)
-                    .shimmerBackground(shimmerProgress, colors.isDark)
+                    .shimmerBackground(shimmerProgress, colors.isDark, isSurfaceCard = true)
             )
         } else if (events.isEmpty()) {
             Row(
@@ -1086,7 +1163,7 @@ private fun HomeAiModuleEventsShelf(
                                 .width(cardWidth)
                                 .aspectRatio(HOME_CAROUSEL_ASPECT_RATIO)
                                 .clip(cardShape)
-                                .shimmerBackground(shimmerProgress, colors.isDark)
+                                .shimmerBackground(shimmerProgress, colors.isDark, isSurfaceCard = true)
                         )
                     }
                 }

@@ -2499,7 +2499,7 @@ private fun formatMonthYearTitle(yearMonth: YearMonth, isEn: Boolean): String {
 }
 
 @Composable
-private fun AppDatePickerPopup(
+fun AppDatePickerPopup(
     initialMillis: Long,
     preserveTimeOfDay: Boolean,
     isEn: Boolean,

@@ -195,6 +195,75 @@ object MediaActionHelper {
     }
 
     /**
+     * Tải tệp video (MP4) có xác thực vào một tệp tạm cục bộ (phục vụ cắt/nối đoạn ghi hình Playback).
+     */
+    suspend fun downloadVideoToFile(
+        videoUrl: String,
+        destFile: File
+    ): Boolean = withContext(Dispatchers.IO) {
+        val callerJob = currentCoroutineContext()[Job]
+        val req = Request.Builder().url(videoUrl).get().build()
+        val call = mediaDownloadClient.newCall(req)
+        try {
+            call.awaitResponse().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext false
+                }
+                val body = response.body ?: return@withContext false
+                destFile.parentFile?.mkdirs()
+                FileOutputStream(destFile).use { out ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            if (callerJob?.isActive == false) {
+                                runCatching { call.cancel() }
+                                throw CancellationException("Video download cancelled")
+                            }
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                    out.flush()
+                }
+                destFile.exists() && destFile.length() > 0L
+            }
+        } catch (e: CancellationException) {
+            runCatching { call.cancel() }
+            runCatching { destFile.delete() }
+            throw e
+        } catch (_: Throwable) {
+            runCatching { destFile.delete() }
+            if (callerJob?.isActive == false) {
+                throw CancellationException("Video download cancelled")
+            }
+            false
+        }
+    }
+
+    /**
+     * Lưu một tệp video MP4 đã xử lý sẵn trên máy trực tiếp vào Thư viện Video (Movies/TenliOneView).
+     */
+    fun saveLocalVideoFileToGallery(
+        context: Context,
+        sourceFile: File,
+        fileName: String
+    ): Boolean {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return false
+        val appContext = context.applicationContext
+        return saveStreamToGalleryVideo(appContext, fileName) { out ->
+            sourceFile.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    out.write(buffer, 0, read)
+                }
+            }
+        }
+    }
+
+    /**
      * Chia sẻ sự kiện kèm file ảnh thật (đã vẽ khung nhận diện AI) qua Zalo/Telegram/Messenger/Email...
      * Tự động fallback về chia sẻ văn bản nếu sự kiện không có ảnh hoặc mạng lỗi.
      */

@@ -83,6 +83,9 @@ fun VideoPlayer(
     showLoadingOverlay: Boolean = true,
     showControllerInitially: Boolean = false,
     initialSeekPositionMs: Long? = null,
+    seekRequest: Pair<Long, Long>? = null,
+    playbackSpeed: Float = 1f,
+    isMuted: Boolean = false,
     errorText: String = "Không có video sự kiện",
     onPlayingChange: (Boolean) -> Unit = {},
     onPlayWhenReadyChange: (Boolean) -> Unit = {},
@@ -90,6 +93,7 @@ fun VideoPlayer(
     onControllerVisibilityChange: (Boolean) -> Unit = {},
     onFullscreenToggle: (() -> Unit)? = null,
     onTimeUpdate: ((Long) -> Unit)? = null,
+    onVideoEnded: (() -> Unit)? = null,
     enableZoom: Boolean = false,
     smoothResetTrigger: Int = 0,
     isExternallyTransformed: Boolean = false,
@@ -136,6 +140,7 @@ fun VideoPlayer(
     val currentOnControllerVisibilityChange by rememberUpdatedState(onControllerVisibilityChange)
     val currentOnFullscreenToggle by rememberUpdatedState(onFullscreenToggle)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val currentOnVideoEnded by rememberUpdatedState(onVideoEnded)
 
     fun syncFullscreenButtonState(view: PlayerView?, targetFullscreen: Boolean) {
         if (view == null) return
@@ -260,7 +265,12 @@ fun VideoPlayer(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
                     isActuallyPlaying = false
-                    currentOnPlayWhenReadyChange(false)
+                    val endedHandler = currentOnVideoEnded
+                    if (endedHandler != null) {
+                        endedHandler()
+                    } else {
+                        currentOnPlayWhenReadyChange(false)
+                    }
                 }
             }
 
@@ -338,10 +348,14 @@ fun VideoPlayer(
             .build()
             .apply {
                 exoPlayerHolder[0] = this
-                setMediaSource(createAuthenticatedMediaSource(currentTokenHolder[0]))
-                if (initialSeekPositionMs != null) {
-                    seekTo(initialSeekPositionMs)
+                val source = createAuthenticatedMediaSource(currentTokenHolder[0])
+                if (initialSeekPositionMs != null && initialSeekPositionMs > 0L) {
+                    setMediaSource(source, initialSeekPositionMs)
+                } else {
+                    setMediaSource(source)
                 }
+                setPlaybackSpeed(playbackSpeed.coerceIn(0.25f, 8f))
+                volume = if (isMuted) 0f else 1f
                 addListener(playerListener)
                 val shouldStart = currentPlayWhenReady && currentIsActive
                 suppressPlayWhenReadyCallback[0] = true
@@ -357,6 +371,24 @@ fun VideoPlayer(
     }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+    androidx.compose.runtime.LaunchedEffect(exoPlayer, playbackSpeed) {
+        exoPlayer.setPlaybackSpeed(playbackSpeed.coerceIn(0.25f, 8f))
+    }
+
+    androidx.compose.runtime.LaunchedEffect(exoPlayer, isMuted) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    androidx.compose.runtime.LaunchedEffect(exoPlayer, seekRequest) {
+        val req = seekRequest ?: return@LaunchedEffect
+        val targetPos = req.second.coerceAtLeast(0L)
+        if (exoPlayer.playbackState == Player.STATE_IDLE) {
+            savedResumePositionMs[0] = targetPos
+        } else {
+            exoPlayer.seekTo(targetPos)
+        }
+    }
 
     androidx.compose.runtime.LaunchedEffect(exoPlayer, playWhenReady, isActive) {
         suppressPlayWhenReadyCallback[0] = true

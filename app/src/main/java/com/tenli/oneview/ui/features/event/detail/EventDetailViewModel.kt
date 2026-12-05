@@ -17,14 +17,21 @@ import com.tenli.oneview.model.network.AIServiceModel
 import com.tenli.oneview.model.network.BsProfileGroupModel
 import com.tenli.oneview.model.network.BsProfileModel
 import com.tenli.oneview.model.network.CameraModel
+import com.tenli.oneview.model.network.DataSearchPlateModel
 import com.tenli.oneview.model.network.EventData
 import com.tenli.oneview.model.network.LiveStreamModel
+import com.tenli.oneview.model.network.ParamPlateModel
+import com.tenli.oneview.ui.component.MobileTopPopupManager
+import com.tenli.oneview.ui.features.event.buildCameraNameMap
 import com.tenli.oneview.ui.features.event.cameraUuidOrNull
+import com.tenli.oneview.ui.features.event.directProfileUuid
 import com.tenli.oneview.ui.features.event.eventTimeToSeconds
 import com.tenli.oneview.ui.features.event.resolveCameraForEvent
 import com.tenli.oneview.ui.features.event.uniqueKey
-import com.tenli.oneview.ui.utils.AiTypeHelper
 import com.tenli.oneview.ui.utils.LocaleManager
+import com.tenli.oneview.util.BackendHttpException
+import com.tenli.oneview.util.safeApiCall
+import com.tenli.oneview.util.toUserFriendlyMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,10 +47,17 @@ import kotlinx.coroutines.withContext
 
 @Immutable
 data class EventDetailUiState(
-    val baseEvent: EventData? = null,
     val event: EventData? = null,
     val camera: CameraModel? = null,
     val cameraList: List<CameraModel> = emptyList(),
+    val cameraNameMap: Map<String, String> = emptyMap(),
+    val relatedEvents: List<EventData> = emptyList(),
+    val isJourneyLoading: Boolean = false,
+    val selectedJourneyPeriod: JourneyPeriod = JourneyPeriod.TODAY,
+    val customDateStartMs: Long = defaultStartOfDayMs(),
+    val customDateEndMs: Long = defaultEndOfDayMs(),
+    val customRangeFromMs: Long = System.currentTimeMillis() - 24L * 3600L * 1000L,
+    val customRangeToMs: Long = System.currentTimeMillis(),
     val showRelatedPlates: Boolean = false,
     val relatedPlatesLoading: Boolean = false,
     val licensePlateEvents: List<EventData> = emptyList(),
@@ -84,10 +98,11 @@ class EventDetailViewModel(
 
         MutableStateFlow(
             EventDetailUiState(
-                baseEvent = initialEvent,
                 event = initialEvent,
                 camera = initialCamera,
                 cameraList = initialCameras,
+                cameraNameMap = eventRepository.getCameraNameMapInMemory()
+                    .ifEmpty { buildCameraNameMap(initialCameras) },
                 liveCameraSnapshotUrl = initialSnap?.let { raw ->
                     val trimmed = raw.trim()
                     if (trimmed.isEmpty() || trimmed == "NO_IMAGE") null
@@ -106,6 +121,7 @@ class EventDetailViewModel(
     }
     val uiState: StateFlow<EventDetailUiState> = _uiState.asStateFlow()
 
+    private var relatedEventsJob: Job? = null
     private var licensePlateJob: Job? = null
     private var liveStreamJob: Job? = null
     private var reportJob: Job? = null
@@ -113,6 +129,8 @@ class EventDetailViewModel(
     private var liveFallbackTried: Boolean = false
     private var pendingLiveStreamOnCameraResolved: Boolean = false
     private var hasAttemptedCameraFetch: Boolean = false
+    private var hasAttemptedProfileFetch: Boolean = false
+    private var loadedRelatedKey: String? = null
 
     private val isEnglishLocale: Boolean
         get() = LocaleManager.getLocale(getApplication()).startsWith("en")
@@ -121,9 +139,9 @@ class EventDetailViewModel(
         loadEventDetails()
     }
 
-    /** Khuôn mặt / Đồng phục cần đối chiếu danh sách profile (tên, nhóm). */
+    /** Khuôn mặt / Đồng phục cần đối chiếu danh sách profile (tên, nhóm, profileUUID). */
     private fun eventNeedsProfiles(event: EventData): Boolean =
-        AiTypeHelper.isFaceEvent(event) || event.type.lowercase().contains("uniform")
+        isFaceRelatedEvent(event) || isUniformEventType(event.type.lowercase())
 
     private fun loadEventDetails() {
         viewModelScope.launch {
@@ -131,7 +149,6 @@ class EventDetailViewModel(
                 if (!UserPermissionManager.canAccessEvents()) {
                     _uiState.update {
                         it.copy(
-                            baseEvent = null,
                             event = null,
                             isLoading = false,
                             error = if (isEnglishLocale) "No permission to view this event" else "Không có quyền xem sự kiện này"
@@ -190,7 +207,6 @@ class EventDetailViewModel(
                     if (!UserPermissionManager.isEventPermitted(foundEvent, cameraList)) {
                         _uiState.update {
                             it.copy(
-                                baseEvent = null,
                                 event = null,
                                 isLoading = false,
                                 error = if (isEnglishLocale) "No permission to view this event" else "Không có quyền xem sự kiện này"
@@ -203,10 +219,10 @@ class EventDetailViewModel(
                     val resolvedCam = resolveCameraForEvent(foundEvent, cameraList)
                     _uiState.update {
                         it.copy(
-                            baseEvent = foundEvent,
                             event = foundEvent,
                             camera = resolvedCam,
                             cameraList = cameraList,
+                            cameraNameMap = buildCameraNameMap(cameraList).ifEmpty { it.cameraNameMap },
                             isLoading = false
                         )
                     }
@@ -279,6 +295,9 @@ class EventDetailViewModel(
                         val finalAiServices = aiSvcDeferred.await()
                         val finalProfiles = profilesDeferred.await()
                         val finalGroups = groupsDeferred.await()
+                        if (fetchProfiles) {
+                            hasAttemptedProfileFetch = true
+                        }
 
                         eventRepository.cacheInMemory(
                             events = listOf(foundEvent),
@@ -303,6 +322,9 @@ class EventDetailViewModel(
                             it.copy(
                                 camera = camera ?: it.camera,
                                 cameraList = finalCameras,
+                                cameraNameMap = eventRepository.getCameraNameMapInMemory()
+                                    .ifEmpty { buildCameraNameMap(finalCameras) }
+                                    .ifEmpty { it.cameraNameMap },
                                 liveCameraSnapshotUrl = resolvedSnap ?: it.liveCameraSnapshotUrl,
                                 aiServices = finalAiServices,
                                 profileList = finalProfiles,
@@ -411,6 +433,266 @@ class EventDetailViewModel(
         showEvent(event)
     }
 
+    /**
+     * Chọn 1 sự kiện trong danh sách Sự kiện liên quan (khớp `useRelatedEvents.ts` trên OneView):
+     * cập nhật khung xem trên cùng ngay lập tức và KHÔNG tải lại danh sách khi sự kiện đã nằm trong lịch sử.
+     */
+    fun selectRelatedEvent(event: EventData) {
+        licensePlateJob?.cancel()
+        showEvent(event)
+        if (_uiState.value.showRelatedPlates) {
+            _uiState.update {
+                it.copy(
+                    showRelatedPlates = false,
+                    relatedPlatesLoading = false,
+                    licensePlateEvents = emptyList()
+                )
+            }
+        }
+        val alreadyInHistory = _uiState.value.relatedEvents.any { it.id == event.id }
+        if (!alreadyInHistory) {
+            loadedRelatedKey = null
+        }
+    }
+
+    /** Đảm bảo danh sách Sự kiện liên quan đã được tải khi người dùng mở bottom sheet. */
+    fun ensureRelatedEventsLoaded() {
+        val state = _uiState.value
+        val targetEvent = state.event ?: return
+        val cacheCode = state.selectedJourneyPeriod.cacheCode(
+            customDateStartMs = state.customDateStartMs,
+            customRangeFromMs = state.customRangeFromMs,
+            customRangeToMs = state.customRangeToMs
+        )
+        val targetKey = "${targetEvent.id}_$cacheCode"
+        val currentLoaded = loadedRelatedKey
+        if (currentLoaded == targetKey) return
+        if (currentLoaded != null &&
+            currentLoaded.endsWith("_$cacheCode") &&
+            state.relatedEvents.any { it.id == targetEvent.id }
+        ) {
+            return
+        }
+        loadRelatedEvents()
+    }
+
+    fun setJourneyPeriod(period: JourneyPeriod) {
+        val state = _uiState.value
+        val isCustom = period == JourneyPeriod.CUSTOM_DATE || period == JourneyPeriod.CUSTOM_RANGE
+        if (!isCustom && state.selectedJourneyPeriod == period && loadedRelatedKey != null) return
+        _uiState.update { it.copy(selectedJourneyPeriod = period) }
+        loadRelatedEvents()
+    }
+
+    fun setJourneyCustomDate(dayMillis: Long) {
+        val startMs = defaultStartOfDayMs(dayMillis)
+        val endMs = defaultEndOfDayMs(dayMillis)
+        _uiState.update {
+            it.copy(
+                selectedJourneyPeriod = JourneyPeriod.CUSTOM_DATE,
+                customDateStartMs = startMs,
+                customDateEndMs = endMs
+            )
+        }
+        loadRelatedEvents()
+    }
+
+    fun setJourneyCustomRange(fromMillis: Long, toMillis: Long) {
+        val (normFrom, normTo) = normalizeCustomRangeMs(fromMillis, toMillis)
+        _uiState.update {
+            it.copy(
+                selectedJourneyPeriod = JourneyPeriod.CUSTOM_RANGE,
+                customRangeFromMs = normFrom,
+                customRangeToMs = normTo
+            )
+        }
+        loadRelatedEvents()
+    }
+
+    private suspend fun ensureProfilesForRelatedIfNeeded(targetEvent: EventData): List<BsProfileModel> {
+        val currentProfiles = _uiState.value.profileList
+        if (!eventNeedsProfiles(targetEvent) || targetEvent.directProfileUuid().isNotEmpty()) {
+            return currentProfiles
+        }
+        if (currentProfiles.isNotEmpty() || hasAttemptedProfileFetch) {
+            return currentProfiles
+        }
+        hasAttemptedProfileFetch = true
+        val fetchedProfiles = try {
+            eventRepository.getProfileList().body() ?: emptyList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (fetchedProfiles.isNotEmpty()) {
+            val currentGroups = _uiState.value.profileGroupList
+            eventRepository.saveProfilesCache(profiles = fetchedProfiles, groups = currentGroups)
+            _uiState.update { it.copy(profileList = fetchedProfiles) }
+        }
+        return fetchedProfiles
+    }
+
+    /**
+     * Gọi API lấy danh sách Sự kiện liên quan theo đúng nhánh nghiệp vụ của `useRelatedEvents.ts` trên OneView:
+     * 1. Biển số (LPR) -> `POST Data/api/DataSearch` (`fast=no`, `count=100`, `confidence=0.5`)
+     * 2. Đồng phục (Uniform) -> `GET ts/api/v1/e/uniform/get-data`
+     * 3. Khuôn mặt (Face) -> `GET Data/api/FaceData/{profileUUID}` (hoặc `GET Data/api/Data` nếu là người lạ)
+     * 4. Các bài AI khác -> `GET Data/api/Data` theo `serviceId`, `type`, `cameraUUID`
+     */
+    private suspend fun executeRelatedEventsQuery(
+        query: RelatedEventsQuery,
+        fromSec: Long,
+        toSec: Long
+    ): Result<List<EventData>> {
+        val result = when (query) {
+            is RelatedEventsQuery.Empty -> return Result.success(emptyList())
+
+            is RelatedEventsQuery.PlateSearch -> {
+                val searchItems = listOf(
+                    DataSearchPlateModel(
+                        type = "plate",
+                        confidence = 0.5,
+                        param = ParamPlateModel(value = query.plate)
+                    )
+                )
+                safeApiCall {
+                    eventRepository.searchAIData(
+                        from = fromSec,
+                        to = toSec,
+                        serviceId = query.serviceId,
+                        count = 100,
+                        fast = "no",
+                        searchItems = searchItems
+                    )
+                }
+            }
+
+            is RelatedEventsQuery.Uniform -> {
+                val params = mutableMapOf(
+                    "isConfirmed" to "1",
+                    "order" to "desc",
+                    "count" to "50",
+                    "eventType" to "sensor-uniform-camera",
+                    "from" to fromSec.toString(),
+                    "to" to toSec.toString()
+                )
+                if (!query.profileUuid.isNullOrBlank()) {
+                    params["profileUUID"] = query.profileUuid
+                    params["onlyProfileUnknown"] = "0"
+                } else {
+                    params["onlyProfileUnknown"] = "1"
+                }
+                safeApiCall { eventRepository.getUniformData(params) }
+            }
+
+            is RelatedEventsQuery.FaceByProfile -> {
+                val faceResult = safeApiCall {
+                    eventRepository.getFaceDataByProfileUUID(
+                        profileUUID = query.profileUuid,
+                        count = null,
+                        from = fromSec,
+                        to = toSec,
+                        serviceId = null
+                    )
+                }
+                val err = faceResult.exceptionOrNull()
+                if (err is BackendHttpException && err.code == 404) {
+                    return Result.success(emptyList())
+                }
+                faceResult
+            }
+
+            is RelatedEventsQuery.FaceStranger -> safeApiCall {
+                eventRepository.getDataList(
+                    count = 50,
+                    serviceId = query.serviceId,
+                    type = query.eventType,
+                    from = fromSec,
+                    to = toSec,
+                    cameraUUID = query.cameraUuid
+                )
+            }
+
+            is RelatedEventsQuery.Generic -> safeApiCall {
+                eventRepository.getDataList(
+                    count = 50,
+                    serviceId = query.serviceId,
+                    type = query.eventType,
+                    from = fromSec,
+                    to = toSec,
+                    cameraUUID = query.cameraUuid
+                )
+            }
+        }
+        return result.map { it.body() ?: emptyList() }
+    }
+
+    fun loadRelatedEvents() {
+        val state = _uiState.value
+        val targetEvent = state.event ?: return
+        val period = state.selectedJourneyPeriod
+        val cacheCode = period.cacheCode(
+            customDateStartMs = state.customDateStartMs,
+            customRangeFromMs = state.customRangeFromMs,
+            customRangeToMs = state.customRangeToMs
+        )
+        val anchorKey = "${targetEvent.id}_$cacheCode"
+        val cachedRelated = eventRepository.getRelatedEventsInMemory(targetEvent.id, cacheCode)
+
+        relatedEventsJob?.cancel()
+        relatedEventsJob = viewModelScope.launch {
+            if (cachedRelated != null) {
+                _uiState.update { it.copy(relatedEvents = cachedRelated, isJourneyLoading = false) }
+            } else {
+                _uiState.update { it.copy(isJourneyLoading = true) }
+            }
+            try {
+                val profiles = ensureProfilesForRelatedIfNeeded(targetEvent)
+                val (fromSec, toSec) = computeJourneyTimeRangeSec(
+                    period = period,
+                    customDateStartMs = state.customDateStartMs,
+                    customDateEndMs = state.customDateEndMs,
+                    customRangeFromMs = state.customRangeFromMs,
+                    customRangeToMs = state.customRangeToMs
+                )
+                val query = resolveRelatedEventsQuery(targetEvent, profiles)
+                val fetchedResult = executeRelatedEventsQuery(query, fromSec, toSec)
+                val fetched = fetchedResult.getOrElse { err ->
+                    val msg = err.toUserFriendlyMessage(isEnglishLocale)
+                    if (msg.isNotBlank()) {
+                        MobileTopPopupManager.error(msg)
+                    }
+                    _uiState.update { it.copy(isJourneyLoading = false) }
+                    return@launch
+                }
+
+                val sorted = withContext(Dispatchers.Default) {
+                    val camerasForPerm = _uiState.value.cameraList.ifEmpty { eventRepository.getCamerasInMemory() }
+                    postProcessRelatedEvents(
+                        rawEvents = fetched,
+                        targetEvent = targetEvent,
+                        query = query,
+                        isPermitted = { item -> UserPermissionManager.isEventPermitted(item, camerasForPerm) }
+                    )
+                }
+
+                eventRepository.cacheRelatedEventsInMemory(targetEvent.id, cacheCode, sorted)
+                loadedRelatedKey = anchorKey
+                _uiState.update { it.copy(relatedEvents = sorted, isJourneyLoading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error fetching related events", e)
+                val msg = e.toUserFriendlyMessage(isEnglishLocale)
+                if (msg.isNotBlank()) {
+                    MobileTopPopupManager.error(msg)
+                }
+                _uiState.update { it.copy(isJourneyLoading = false) }
+            }
+        }
+    }
+
     fun toggleRelatedLicensePlates() {
         if (_uiState.value.showRelatedPlates) {
             closeRelatedLicensePlates()
@@ -423,11 +705,6 @@ class EventDetailViewModel(
 
     fun closeRelatedLicensePlates() {
         licensePlateJob?.cancel()
-        val base = _uiState.value.baseEvent
-        val curr = _uiState.value.event
-        if (base != null && curr != null && base.id != curr.id) {
-            showEvent(base)
-        }
         _uiState.update {
             it.copy(
                 showRelatedPlates = false,

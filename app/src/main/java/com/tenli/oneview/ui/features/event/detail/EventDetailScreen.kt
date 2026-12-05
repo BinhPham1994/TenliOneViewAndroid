@@ -29,8 +29,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -38,6 +41,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -48,12 +52,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -67,6 +73,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -137,10 +144,16 @@ import com.tenli.oneview.R
 import com.tenli.oneview.data.local.MonitorCacheManager
 import com.tenli.oneview.data.local.UserSession
 import com.tenli.oneview.model.network.EventData
+import com.tenli.oneview.ui.component.AnchoredFilterDropdownMenu
 import com.tenli.oneview.ui.component.AppConfirmDialog
 import com.tenli.oneview.ui.component.CommonEmptyState
+import com.tenli.oneview.ui.component.CustomDatePickerDialogModal
+import com.tenli.oneview.ui.component.CustomRangePickerDialogModal
+import com.tenli.oneview.ui.component.EventCardSkeletonList
+import com.tenli.oneview.ui.component.FilterCellRow
 import com.tenli.oneview.ui.component.LiveStreamPlayer
 import com.tenli.oneview.ui.component.MediaStageEmptyState
+import com.tenli.oneview.ui.component.MobileEventCard
 import com.tenli.oneview.ui.component.MobileSectionHeader
 import com.tenli.oneview.ui.component.MobileTopPopupManager
 import com.tenli.oneview.ui.component.SheetCloseButton
@@ -149,15 +162,18 @@ import com.tenli.oneview.ui.component.VideoPlayer
 import com.tenli.oneview.ui.component.WaveDotsLoading
 import com.tenli.oneview.ui.component.ZoomableMediaBox
 import com.tenli.oneview.ui.component.rememberIsEnglish
+import com.tenli.oneview.ui.features.event.buildCameraNameMap
+import com.tenli.oneview.ui.features.event.cameraUuidOrNull
 import com.tenli.oneview.ui.features.event.formatEventTimeOnly
 import com.tenli.oneview.ui.features.event.isPlateBlacklisted
+import com.tenli.oneview.ui.features.event.uniqueKey
 import com.tenli.oneview.ui.theme.BrandActiveNavDark
 import com.tenli.oneview.ui.theme.BrandLight
-import com.tenli.oneview.ui.theme.BrandPrimary
 import com.tenli.oneview.ui.theme.LucideIcons
 import com.tenli.oneview.ui.theme.OrangeDeep
 import com.tenli.oneview.ui.theme.Slate900
 import com.tenli.oneview.ui.theme.WarningAmberDeep
+import com.tenli.oneview.ui.theme.WarningOrange
 import com.tenli.oneview.ui.theme.appColors
 import com.tenli.oneview.ui.theme.caption
 import com.tenli.oneview.ui.theme.spacing
@@ -245,6 +261,8 @@ private class GestureBounds {
     var lastRootHeightPx = 0
     var lastFittedLandWidthPx = 0
     var lastFittedLandHeightPx = 0
+    var sheetRootCoords: LayoutCoordinates? = null
+    var periodRowCoords: LayoutCoordinates? = null
 }
 
 @Composable
@@ -306,9 +324,16 @@ fun EventDetailScreen(
     var isMediaZoomed by remember(eventId) { mutableStateOf(false) }
     var expandedCropUrl by remember(eventId) { mutableStateOf<String?>(null) }
     var showConfirmReportDialog by remember(eventId) { mutableStateOf(false) }
+    var showRelatedEventsSheet by remember(eventId) { mutableStateOf(false) }
+    var showPeriodMenu by remember(eventId) { mutableStateOf(false) }
+    var periodAnchorRect by remember(eventId) { mutableStateOf<Rect?>(null) }
+    var showCustomDateModal by remember(eventId) { mutableStateOf(false) }
+    var showCustomRangeModal by remember(eventId) { mutableStateOf(false) }
 
     val currentIsMediaFullscreen by rememberUpdatedState(isVideoOverlayActive || isImageOverlayActive)
     val currentIsMediaZoomed by rememberUpdatedState(isMediaZoomed)
+    val currentIsRelatedSheetOpen by rememberUpdatedState(showRelatedEventsSheet)
+    val currentIsPeriodMenuOpen by rememberUpdatedState(showPeriodMenu)
     val currentOnSwipeDismissed by rememberUpdatedState(onSwipeDismissed)
 
     LaunchedEffect(selectedTab, uiState.event?.id) {
@@ -429,6 +454,24 @@ fun EventDetailScreen(
         isImageFullscreenOpen = false
     }
 
+    fun openRelatedEventsSheet() {
+        showRelatedEventsSheet = true
+        viewModel.ensureRelatedEventsLoaded()
+    }
+
+    fun closeRelatedEventsSheet() {
+        showPeriodMenu = false
+        showRelatedEventsSheet = false
+    }
+
+    BackHandler(enabled = showRelatedEventsSheet) {
+        closeRelatedEventsSheet()
+    }
+
+    BackHandler(enabled = showPeriodMenu) {
+        showPeriodMenu = false
+    }
+
     BackHandler(enabled = isVideoFullscreenOpen) {
         closeVideoFullscreen()
     }
@@ -440,6 +483,8 @@ fun EventDetailScreen(
     fun triggerSmoothDismiss(startOffsetY: Float? = null) {
         if (isDismissing) return
         isDismissing = true
+        showPeriodMenu = false
+        showRelatedEventsSheet = false
         isImageFullscreenOpen = false
         isVideoFullscreenOpen = false
         viewModel.stopLiveStream()
@@ -518,8 +563,24 @@ fun EventDetailScreen(
                     )
                 }
             } else {
-                val baseEvent = uiState.baseEvent
                 val camera = uiState.camera
+                val cameraMap = remember(uiState.cameraNameMap, uiState.cameraList) {
+                    uiState.cameraNameMap.ifEmpty { buildCameraNameMap(uiState.cameraList) }
+                }
+                val periodDisplayLabel = remember(
+                    uiState.selectedJourneyPeriod,
+                    uiState.customDateStartMs,
+                    uiState.customRangeFromMs,
+                    uiState.customRangeToMs,
+                    isEn
+                ) {
+                    uiState.selectedJourneyPeriod.formatDisplayLabel(
+                        isEn = isEn,
+                        customDateStartMs = uiState.customDateStartMs,
+                        customRangeFromMs = uiState.customRangeFromMs,
+                        customRangeToMs = uiState.customRangeToMs
+                    )
+                }
                 val aiService = remember(uiState.aiServices, event.serviceId) {
                     uiState.aiServices.find { it.id == event.serviceId }
                 }
@@ -539,6 +600,7 @@ fun EventDetailScreen(
                         .fillMaxSize()
                         .onGloballyPositioned { coords ->
                             bounds.rootTopY = coords.positionInRoot().y
+                            bounds.sheetRootCoords = coords
                         }
                         .pointerInput(eventId) {
                             awaitEachGesture {
@@ -546,7 +608,7 @@ fun EventDetailScreen(
                                     requireUnconsumed = false,
                                     pass = PointerEventPass.Initial
                                 )
-                                if (currentIsMediaFullscreen) {
+                                if (currentIsMediaFullscreen || currentIsPeriodMenuOpen) {
                                     return@awaitEachGesture
                                 }
 
@@ -562,6 +624,11 @@ fun EventDetailScreen(
 
                                 val isInsidePinnedTop =
                                     pinnedBottomY > 0f && downRootY <= pinnedBottomY
+                                // Khi bottom sheet Sự kiện liên quan đang mở đè lên vùng dưới khung media,
+                                // nhường hoàn toàn cử chỉ chạm/cuộn bên trong sheet cho sheet xử lý.
+                                if (currentIsRelatedSheetOpen && !isInsidePinnedTop) {
+                                    return@awaitEachGesture
+                                }
                                 val hasVideoSeekbar =
                                     selectedTab == EventMediaTab.EVENT_VIDEO
                                 val isInsideVideoSeekbarZone =
@@ -755,20 +822,12 @@ fun EventDetailScreen(
                                 // Header: Centered AI Task Title + Top-right Circular X Button (.dashboard-header)
                                 DetailHeader(
                                     title = display.aiTaskTitle,
-                                    showBackToOriginal = baseEvent != null && baseEvent.id != event.id,
-                                    isEn = isEn,
-                                    onBackToOriginal = {
-                                        if (baseEvent != null) {
-                                            viewModel.selectEvent(baseEvent)
-                                            resetMediaState()
-                                        }
-                                    },
                                     onClose = handleBack
                                 )
                             }
                         },
                         bottomContent = {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(colors.pageBg)
@@ -778,78 +837,124 @@ fun EventDetailScreen(
                                 // =========================================================================
                                 LazyColumn(
                                     state = listState,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f),
+                                    modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(
                                         top = spacing.space12,
                                         bottom = spacing.space32 + spacing.space4
                                     )
                                 ) {
-                        // Cụm 3 nút chọn chế độ xem (Live Camera / Ảnh sự kiện / Video sự kiện) ngay dưới khung 16:9
-                        // đồng bộ phong cách cụm nút thao tác nhanh trên màn hình Trực tiếp
-                        item(key = KEY_MEDIA_TABS) {
-                            EventMediaTabCard(
-                                selectedTab = selectedTab,
-                                isEn = isEn,
-                                onSelect = { tab ->
-                                    if (selectedTab != tab) {
-                                        runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                                        selectedTab = tab
+                                    // Cụm 3 nút chọn chế độ xem (Live Camera / Ảnh sự kiện / Video sự kiện) ngay dưới khung 16:9
+                                    // đồng bộ phong cách cụm nút thao tác nhanh trên màn hình Trực tiếp
+                                    item(key = KEY_MEDIA_TABS) {
+                                        EventMediaTabCard(
+                                            selectedTab = selectedTab,
+                                            isEn = isEn,
+                                            onSelect = { tab ->
+                                                if (selectedTab != tab) {
+                                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                                    selectedTab = tab
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    // Section Title: Thông tin sự kiện + Icon mở bottom sheet Sự kiện liên quan bên phải
+                                    item(key = KEY_INFO_HEADER, contentType = CONTENT_TYPE_SECTION_HEADER) {
+                                        MobileSectionHeader(
+                                            title = stringResource(id = R.string.detail_header_info),
+                                            modifier = Modifier.padding(top = spacing.space18),
+                                            trailingContent = {
+                                                RelatedEventsHeaderButton(
+                                                    isEn = isEn,
+                                                    onClick = ::openRelatedEventsSheet
+                                                )
+                                            }
+                                        )
+                                    }
+
+                                    // Card: .event-data-board
+                                    item(key = KEY_DATA_BOARD) {
+                                        SectionCard(
+                                            modifier = Modifier.onPlaced { coords ->
+                                                bounds.dataBoardCoords = coords
+                                            }
+                                        ) {
+                                            EventInfoBoard(
+                                                eventId = event.id,
+                                                selectedTab = selectedTab,
+                                                display = display,
+                                                isEn = isEn,
+                                                isRelatedPlatesOpen = uiState.showRelatedPlates,
+                                                expandedCropUrl = expandedCropUrl,
+                                                onCropClick = { url -> expandedCropUrl = if (expandedCropUrl == url) null else url },
+                                                onCropDismiss = { expandedCropUrl = null },
+                                                onToggleRelatedPlates = viewModel::toggleRelatedLicensePlates,
+                                                onReport = { showConfirmReportDialog = true }
+                                            )
+                                        }
+                                    }
+
+                                    // =====================================================================
+                                    // Optional Section: BIỂN SỐ LIÊN QUAN (.related-plates-section in PWA)
+                                    // =====================================================================
+                                    if (uiState.showRelatedPlates) {
+                                        item(key = KEY_RELATED_PLATES) {
+                                            RelatedPlatesSection(
+                                                plates = uiState.licensePlateEvents,
+                                                isLoading = uiState.relatedPlatesLoading,
+                                                activeEventId = event.id,
+                                                isEn = isEn,
+                                                onClose = viewModel::closeRelatedLicensePlates,
+                                                onSelect = { plateEv ->
+                                                    viewModel.selectEvent(plateEv)
+                                                    resetMediaState()
+                                                }
+                                            )
+                                        }
                                     }
                                 }
-                            )
-                        }
 
-                        // Section Title: Thông tin sự kiện (chuẩn hóa giống tiêu đề cụm Cài đặt)
-                        item(key = KEY_INFO_HEADER, contentType = CONTENT_TYPE_SECTION_HEADER) {
-                            MobileSectionHeader(
-                                title = stringResource(id = R.string.detail_header_info),
-                                modifier = Modifier.padding(top = spacing.space18)
-                            )
-                        }
-
-                        // Card: .event-data-board
-                        item(key = KEY_DATA_BOARD) {
-                            SectionCard(
-                                modifier = Modifier.onPlaced { coords ->
-                                    bounds.dataBoardCoords = coords
-                                }
-                            ) {
-                                EventInfoBoard(
-                                    eventId = event.id,
-                                    selectedTab = selectedTab,
-                                    display = display,
-                                    isEn = isEn,
-                                    isRelatedPlatesOpen = uiState.showRelatedPlates,
-                                    expandedCropUrl = expandedCropUrl,
-                                    onCropClick = { url -> expandedCropUrl = if (expandedCropUrl == url) null else url },
-                                    onCropDismiss = { expandedCropUrl = null },
-                                    onToggleRelatedPlates = viewModel::toggleRelatedLicensePlates,
-                                    onReport = { showConfirmReportDialog = true }
-                                )
-                            }
-                        }
-
-                        // =====================================================================
-                        // Optional Section: BIỂN SỐ LIÊN QUAN (.related-plates-section in PWA)
-                        // =====================================================================
-                        if (uiState.showRelatedPlates) {
-                            item(key = KEY_RELATED_PLATES) {
-                                RelatedPlatesSection(
-                                    plates = uiState.licensePlateEvents,
-                                    isLoading = uiState.relatedPlatesLoading,
+                                // Bottom sheet Sự kiện liên quan đè lên toàn bộ phần nội dung ngay bên dưới khung media 16:9
+                                RelatedEventsBottomSheetOverlay(
+                                    visible = showRelatedEventsSheet,
+                                    events = uiState.relatedEvents,
                                     activeEventId = event.id,
+                                    isLoading = uiState.isJourneyLoading,
+                                    cameraNameMap = cameraMap,
+                                    fallbackCameraName = camera?.name,
+                                    periodLabel = periodDisplayLabel,
+                                    isPeriodMenuExpanded = showPeriodMenu,
                                     isEn = isEn,
-                                    onClose = viewModel::closeRelatedLicensePlates,
-                                    onSelect = { plateEv ->
-                                        viewModel.selectEvent(plateEv)
+                                    periodAnchorModifier = Modifier.onGloballyPositioned { coords ->
+                                        bounds.periodRowCoords = coords
+                                        if (showPeriodMenu) {
+                                            val root = bounds.sheetRootCoords
+                                            if (root != null && root.isAttached && coords.isAttached) {
+                                                val rect = root.localBoundingBoxOf(coords, clipBounds = false)
+                                                if (periodAnchorRect != rect) periodAnchorRect = rect
+                                            }
+                                        }
+                                    },
+                                    onTogglePeriodMenu = {
+                                        val nextOpen = !showPeriodMenu
+                                        if (nextOpen) {
+                                            val root = bounds.sheetRootCoords
+                                            val row = bounds.periodRowCoords
+                                            periodAnchorRect = if (root != null && row != null && root.isAttached && row.isAttached) {
+                                                root.localBoundingBoxOf(row, clipBounds = false)
+                                            } else {
+                                                null
+                                            }
+                                        }
+                                        showPeriodMenu = nextOpen && periodAnchorRect != null
+                                    },
+                                    onSelectEvent = { relEv ->
+                                        closeRelatedEventsSheet()
+                                        viewModel.selectRelatedEvent(relEv)
                                         resetMediaState()
-                                    }
+                                    },
+                                    onDismiss = ::closeRelatedEventsSheet
                                 )
-                            }
-                        }
-                        }
                             }
                         },
                         scrimContent = {
@@ -919,6 +1024,41 @@ fun EventDetailScreen(
                     )
                 }
 
+                // Menu chọn khoảng thời gian cho bottom sheet Sự kiện liên quan (neo chính xác dưới ô chọn)
+                val currentAnchorRect = periodAnchorRect
+                val rawRootHeightPx = bounds.sheetRootCoords?.size?.height?.toFloat() ?: 0f
+                val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+                val usableRootHeightPx = (rawRootHeightPx - navBarBottomPx).coerceAtLeast(0f)
+                if (showRelatedEventsSheet && showPeriodMenu && currentAnchorRect != null && usableRootHeightPx > 0f) {
+                    val periodOptions = remember(isEn) {
+                        JourneyPeriod.entries.map { period -> period to period.label(isEn) }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { showPeriodMenu = false }
+                            )
+                    ) {
+                        AnchoredFilterDropdownMenu(
+                            anchorRect = currentAnchorRect,
+                            rootHeightPx = usableRootHeightPx,
+                            options = periodOptions,
+                            selectedKey = uiState.selectedJourneyPeriod,
+                            onSelect = { period ->
+                                showPeriodMenu = false
+                                when (period) {
+                                    JourneyPeriod.CUSTOM_DATE -> showCustomDateModal = true
+                                    JourneyPeriod.CUSTOM_RANGE -> showCustomRangeModal = true
+                                    else -> viewModel.setJourneyPeriod(period)
+                                }
+                            }
+                        )
+                    }
+                }
+
                 // Lớp phủ phóng to ngang mượt 120Hz cho Ảnh sự kiện (xoay trực tiếp từ khung 16:9 và thu thẳng về chỗ cũ)
                 if (isImageOverlayActive && !display.imageUrl.isNullOrEmpty()) {
                     FullscreenEventImageOverlay(
@@ -934,6 +1074,33 @@ fun EventDetailScreen(
                 }
             }
         }
+    }
+
+    if (showCustomDateModal) {
+        CustomDatePickerDialogModal(
+            initialMillis = uiState.customDateStartMs,
+            isEn = isEn,
+            isDark = colors.isDark,
+            onDismiss = { showCustomDateModal = false },
+            onConfirm = { pickedMillis ->
+                showCustomDateModal = false
+                viewModel.setJourneyCustomDate(pickedMillis)
+            }
+        )
+    }
+
+    if (showCustomRangeModal) {
+        CustomRangePickerDialogModal(
+            initialFromMillis = uiState.customRangeFromMs,
+            initialToMillis = uiState.customRangeToMs,
+            isEn = isEn,
+            isDark = colors.isDark,
+            onDismiss = { showCustomRangeModal = false },
+            onConfirm = { fromMillis, toMillis ->
+                showCustomRangeModal = false
+                viewModel.setJourneyCustomRange(fromMillis, toMillis)
+            }
+        )
     }
 
     if (showConfirmReportDialog) {
@@ -967,7 +1134,9 @@ private const val KEY_MEDIA_TABS = "section_event_media_tabs"
 private const val KEY_INFO_HEADER = "section_event_info_header"
 private const val KEY_DATA_BOARD = "section_event_data_board"
 private const val KEY_RELATED_PLATES = "section_related_plates"
+private const val KEY_HISTORY_END = "section_history_end_msg"
 private const val CONTENT_TYPE_SECTION_HEADER = "section_header"
+private const val CONTENT_TYPE_HISTORY_CARD = "history_event_card"
 
 // =============================================================================================
 // Pinned top section
@@ -976,69 +1145,34 @@ private const val CONTENT_TYPE_SECTION_HEADER = "section_header"
 @Composable
 private fun DetailHeader(
     title: String,
-    showBackToOriginal: Boolean,
-    isEn: Boolean,
-    onBackToOriginal: () -> Unit,
     onClose: () -> Unit
 ) {
     val spacing = MaterialTheme.spacing
     val colors = MaterialTheme.appColors
-    val backPillShape = remember(spacing.radiusTiny) { RoundedCornerShape(spacing.radiusTiny) }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = spacing.space12, bottom = spacing.space10, start = spacing.space14, end = spacing.space14)
     ) {
-        Column(
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = colors.textStrong,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
             modifier = Modifier
                 .fillMaxWidth()
                 // Chừa đều 2 bên theo kích thước nút đóng (avatarSmall) bên phải để tiêu đề luôn căn chính giữa màn hình
                 .padding(horizontal = spacing.avatarSmall + spacing.space6)
-                .align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(spacing.space4)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = colors.textStrong,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                modifier = Modifier.basicMarquee(
+                .align(Alignment.Center)
+                .basicMarquee(
                     iterations = 2,
                     initialDelayMillis = 1200,
                     repeatDelayMillis = 1600,
                     velocity = 28.dp
                 )
-            )
-
-            if (showBackToOriginal) {
-                Row(
-                    modifier = Modifier
-                        .clip(backPillShape)
-                        .background(BrandPrimary)
-                        .clickable(onClick = onBackToOriginal)
-                        .padding(horizontal = spacing.space8, vertical = spacing.space3),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.space4)
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.ArrowLeft,
-                        contentDescription = null,
-                        tint = colors.onAccent,
-                        modifier = Modifier.size(spacing.iconTiny)
-                    )
-                    Text(
-                        text = if (isEn) "Back to original" else "Về sự kiện gốc",
-                        color = colors.onAccent,
-                        style = MaterialTheme.typography.caption,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
+        )
 
         // Circular Close Button chuẩn hóa giống nút đóng trong bottom sheet
         SheetCloseButton(onClick = onClose, modifier = Modifier.align(Alignment.CenterEnd))
@@ -1391,7 +1525,6 @@ private fun MediaViewport(
                 EventMediaTab.LIVE_CAMERA -> LiveCameraPane(
                     eventId = eventId,
                     cameraId = cameraId,
-                    cameraName = display.locationText,
                     hasSubStream = hasSubStream,
                     channel = liveStreamChannel,
                     snapshotUrl = display.imageUrl ?: liveCameraSnapshotUrl,
@@ -1468,7 +1601,6 @@ private fun MediaViewport(
 private fun LiveCameraPane(
     eventId: Int,
     cameraId: Int,
-    cameraName: String,
     hasSubStream: Boolean,
     channel: Int,
     snapshotUrl: String?,
@@ -1590,7 +1722,7 @@ private fun LiveCameraPane(
                 }
             }
 
-            // Top-Left Camera Name Pill & Top-Right Stream Controls (đồng bộ với LiveCameraView ở màn Giám sát)
+            // Top-Right Stream Controls
             AnimatedVisibility(
                 visible = showInfo && isPlaying && error == null,
                 enter = fadeIn(animationSpec = tween(200)),
@@ -1619,203 +1751,149 @@ private fun LiveCameraPane(
                 val alternateChannel = if (channel == 0) 1 else 0
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    Row(
+                    // Action Controls Pill + Channel Dropdown (Top-Right)
+                    Column(
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
+                            .align(Alignment.TopEnd)
                             .padding(spacing.space8),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
+                        horizontalAlignment = Alignment.Start
                     ) {
-                        // Camera Name Pill (Top-Left)
-                        if (cameraName.isNotBlank()) {
-                            Box(
+                        Row(
+                            modifier = Modifier
+                                .height(pillHeight)
+                                .clip(pillShape)
+                                .background(overlayPillBg)
+                                .border(spacing.borderMedium, overlayPillBorder, pillShape)
+                                .padding(horizontal = spacing.space2),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.space2)
+                        ) {
+                            // 1. Channel selector (Luồng chính / Luồng phụ)
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .padding(end = spacing.space8)
-                                    .height(pillHeight)
-                                    .clip(pillShape)
-                                    .background(overlayPillBg)
-                                    .border(spacing.borderMedium, overlayPillBorder, pillShape)
+                                    .height(actionBtnSize)
+                                    .clip(tinyShape)
+                                    .background(
+                                        if (showChannelDropdown && hasSubStream) {
+                                            colors.onMedia.copy(alpha = 0.2f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .alpha(if (hasSubStream) 1f else 0.65f)
+                                    .then(
+                                        if (hasSubStream) {
+                                            Modifier.clickable {
+                                                showChannelDropdown = !showChannelDropdown
+                                                autoHideToken++
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .padding(horizontal = spacing.space8),
-                                contentAlignment = Alignment.CenterStart
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(spacing.space4)
                             ) {
                                 Text(
-                                    text = cameraName,
+                                    text = currentStreamLabel,
                                     color = colors.onMedia,
                                     style = textStyle,
                                     fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 1
+                                )
+                                if (hasSubStream) {
+                                    Icon(
+                                        imageVector = LucideIcons.CaretDown,
+                                        contentDescription = null,
+                                        tint = colors.onMedia.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(spacing.iconTiny)
+                                    )
+                                }
+                            }
+
+                            // 2. Aspect ratio toggle button (Tỷ lệ khung hình gốc / Lấp đầy khung 16:9)
+                            Box(
+                                modifier = Modifier
+                                    .size(actionBtnSize)
+                                    .clip(tinyShape)
+                                    .background(
+                                        if (isOriginalRatio) {
+                                            BrandActiveNavDark.copy(alpha = 0.35f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .clickable {
+                                        showChannelDropdown = false
+                                        autoHideToken++
+                                        isOriginalRatio = !isOriginalRatio
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isOriginalRatio) LucideIcons.StretchHorizontal else LucideIcons.Proportions,
+                                    contentDescription = if (isOriginalRatio) {
+                                        if (isEn) "Fill 16:9 frame" else "Lấp đầy khung 16:9"
+                                    } else {
+                                        if (isEn) "Original aspect ratio" else "Tỷ lệ khung hình gốc"
+                                    },
+                                    tint = if (isOriginalRatio) BrandLight else colors.onMedia,
+                                    modifier = Modifier.size(actionIconSize)
                                 )
                             }
-                        } else {
-                            Spacer(modifier = Modifier.width(spacing.space1))
+
+                            // 3. Reload stream button (Tải lại luồng trực tiếp)
+                            Box(
+                                modifier = Modifier
+                                    .size(actionBtnSize)
+                                    .clip(tinyShape)
+                                    .clickable {
+                                        showChannelDropdown = false
+                                        autoHideToken++
+                                        onLoad(true)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.RotateCw,
+                                    contentDescription = if (isEn) "Reload live stream" else "Tải lại luồng trực tiếp",
+                                    tint = colors.onMedia,
+                                    modifier = Modifier.size(actionIconSize)
+                                )
+                            }
                         }
 
-                        // Action Controls Pill + Channel Dropdown (Top-Right)
-                        Column(horizontalAlignment = Alignment.Start) {
-                            Row(
+                        if (showChannelDropdown && hasSubStream) {
+                            Spacer(modifier = Modifier.height(spacing.space4))
+                            Box(
                                 modifier = Modifier
-                                    .height(pillHeight)
-                                    .clip(pillShape)
-                                    .background(overlayPillBg)
-                                    .border(spacing.borderMedium, overlayPillBorder, pillShape)
-                                    .padding(horizontal = spacing.space2),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(spacing.space2)
-                            ) {
-                                // 1. Channel selector (Luồng chính / Luồng phụ)
-                                Row(
-                                    modifier = Modifier
-                                        .height(actionBtnSize)
-                                        .clip(tinyShape)
-                                        .background(
-                                            if (showChannelDropdown && hasSubStream) {
-                                                colors.onMedia.copy(alpha = 0.2f)
-                                            } else {
-                                                Color.Transparent
-                                            }
-                                        )
-                                        .alpha(if (hasSubStream) 1f else 0.65f)
-                                        .then(
-                                            if (hasSubStream) {
-                                                Modifier.clickable {
-                                                    showChannelDropdown = !showChannelDropdown
-                                                    autoHideToken++
-                                                }
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                        .padding(horizontal = spacing.space8),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(spacing.space4)
-                                ) {
-                                    Text(
-                                        text = currentStreamLabel,
-                                        color = colors.onMedia,
-                                        style = textStyle,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1
+                                    .padding(start = spacing.space3)
+                                    .clip(tinyShape)
+                                    .background(colors.mediaOverlay.copy(alpha = 0.95f))
+                                    .border(
+                                        spacing.borderMedium,
+                                        colors.onMedia.copy(alpha = 0.15f),
+                                        tinyShape
                                     )
-                                    if (hasSubStream) {
-                                        Icon(
-                                            imageVector = LucideIcons.CaretDown,
-                                            contentDescription = null,
-                                            tint = colors.onMedia.copy(alpha = 0.85f),
-                                            modifier = Modifier.size(spacing.iconTiny)
-                                        )
+                                    .clickable {
+                                        showChannelDropdown = false
+                                        autoHideToken++
+                                        onSwitchChannel(alternateChannel)
                                     }
-                                }
-
-                                // 2. Aspect ratio toggle button (Tỷ lệ khung hình gốc / Lấp đầy khung 16:9)
-                                Box(
-                                    modifier = Modifier
-                                        .size(actionBtnSize)
-                                        .clip(tinyShape)
-                                        .background(
-                                            if (isOriginalRatio) {
-                                                BrandActiveNavDark.copy(alpha = 0.35f)
-                                            } else {
-                                                Color.Transparent
-                                            }
-                                        )
-                                        .clickable {
-                                            showChannelDropdown = false
-                                            autoHideToken++
-                                            isOriginalRatio = !isOriginalRatio
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isOriginalRatio) LucideIcons.StretchHorizontal else LucideIcons.Proportions,
-                                        contentDescription = if (isOriginalRatio) {
-                                            if (isEn) "Fill 16:9 frame" else "Lấp đầy khung 16:9"
-                                        } else {
-                                            if (isEn) "Original aspect ratio" else "Tỷ lệ khung hình gốc"
-                                        },
-                                        tint = if (isOriginalRatio) BrandLight else colors.onMedia,
-                                        modifier = Modifier.size(actionIconSize)
-                                    )
-                                }
-
-                                // 3. Reload stream button (Tải lại luồng trực tiếp)
-                                Box(
-                                    modifier = Modifier
-                                        .size(actionBtnSize)
-                                        .clip(tinyShape)
-                                        .clickable {
-                                            showChannelDropdown = false
-                                            autoHideToken++
-                                            onLoad(true)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = LucideIcons.RotateCw,
-                                        contentDescription = if (isEn) "Reload live stream" else "Tải lại luồng trực tiếp",
-                                        tint = colors.onMedia,
-                                        modifier = Modifier.size(actionIconSize)
-                                    )
-                                }
-
-                                // 4. Fullscreen landscape toggle button
-                                Box(
-                                    modifier = Modifier
-                                        .size(actionBtnSize)
-                                        .clip(tinyShape)
-                                        .clickable {
-                                            showChannelDropdown = false
-                                            autoHideToken++
-                                            onToggleFullscreen()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isFullscreen) LucideIcons.Minimize else LucideIcons.Maximize,
-                                        contentDescription = if (isFullscreen) {
-                                            if (isEn) "Exit fullscreen" else "Thoát toàn màn hình"
-                                        } else {
-                                            if (isEn) "Fullscreen" else "Toàn màn hình"
-                                        },
-                                        tint = colors.onMedia,
-                                        modifier = Modifier.size(actionIconSize)
-                                    )
-                                }
-                            }
-
-                            if (showChannelDropdown && hasSubStream) {
-                                Spacer(modifier = Modifier.height(spacing.space4))
-                                Box(
-                                    modifier = Modifier
-                                        .padding(start = spacing.space3)
-                                        .clip(tinyShape)
-                                        .background(colors.mediaOverlay.copy(alpha = 0.95f))
-                                        .border(
-                                            spacing.borderMedium,
-                                            colors.onMedia.copy(alpha = 0.15f),
-                                            tinyShape
-                                        )
-                                        .clickable {
-                                            showChannelDropdown = false
-                                            autoHideToken++
-                                            onSwitchChannel(alternateChannel)
-                                        }
-                                        .padding(
-                                            horizontal = spacing.space10,
-                                            vertical = spacing.space5
-                                        ),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    Text(
-                                        text = alternateStreamLabel,
-                                        color = colors.onMedia.copy(alpha = 0.9f),
-                                        style = textStyle,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1
-                                    )
-                                }
+                                    .padding(
+                                        horizontal = spacing.space10,
+                                        vertical = spacing.space5
+                                    ),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = alternateStreamLabel,
+                                    color = colors.onMedia.copy(alpha = 0.9f),
+                                    style = textStyle,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -1826,7 +1904,10 @@ private fun LiveCameraPane(
                 MediaFullscreenFloatingButton(
                     isFullscreen = isFullscreen,
                     isEn = isEn,
-                    onClick = onToggleFullscreen,
+                    onClick = {
+                        showChannelDropdown = false
+                        onToggleFullscreen()
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(spacing.space8)
@@ -2841,6 +2922,325 @@ private fun RelatedPlateCard(plateEvent: EventData, isActive: Boolean, onClick: 
             style = MaterialTheme.typography.caption,
             color = colors.textMuted,
             fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+// =============================================================================================
+// Related events header button & bottom sheet overlay (covering content below 16:9 media frame)
+// =============================================================================================
+
+@Composable
+private fun RelatedEventsHeaderButton(
+    isEn: Boolean,
+    onClick: () -> Unit
+) {
+    val spacing = MaterialTheme.spacing
+    val colors = MaterialTheme.appColors
+    val btnShape = remember(spacing.radiusSmall) { RoundedCornerShape(spacing.radiusSmall) }
+    Box(
+        modifier = Modifier
+            .size(spacing.iconButtonSmall)
+            .clip(btnShape)
+            .background(colors.surface)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = LucideIcons.History,
+            contentDescription = if (isEn) "Related events" else "Sự kiện liên quan",
+            tint = colors.activeContent,
+            modifier = Modifier.size(spacing.iconSmall)
+        )
+    }
+}
+
+@Composable
+private fun RelatedEventsBottomSheetOverlay(
+    visible: Boolean,
+    events: List<EventData>,
+    activeEventId: Int,
+    isLoading: Boolean,
+    cameraNameMap: Map<String, String>,
+    fallbackCameraName: String?,
+    periodLabel: String,
+    isPeriodMenuExpanded: Boolean,
+    isEn: Boolean,
+    periodAnchorModifier: Modifier,
+    onTogglePeriodMenu: () -> Unit,
+    onSelectEvent: (EventData) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val spacing = MaterialTheme.spacing
+    val colors = MaterialTheme.appColors
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val relatedListState = rememberLazyListState()
+    val sheetShape = remember(spacing.radiusLarge) {
+        RoundedCornerShape(topStart = spacing.radiusLarge, topEnd = spacing.radiusLarge)
+    }
+    val filterCardShape = remember(spacing.radiusMedium) { RoundedCornerShape(spacing.radiusMedium) }
+    val dragOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
+
+    LaunchedEffect(visible) {
+        dragOffsetY.snapTo(0f)
+    }
+    LaunchedEffect(periodLabel) {
+        if (relatedListState.firstVisibleItemIndex > 0) {
+            relatedListState.scrollToItem(0)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Lớp phủ mờ nhẹ phía dưới khung ảnh sự kiện
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(animationSpec = tween(durationMillis = 200)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.24f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+        }
+
+        // Bottom sheet trượt từ dưới lên, đè kín phần nội dung ngay bên dưới khung media 16:9
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(
+                initialOffsetY = { fullHeight -> fullHeight },
+                animationSpec = tween(durationMillis = 280, easing = SlideEasing)
+            ),
+            exit = slideOutVertically(
+                targetOffsetY = { fullHeight -> fullHeight },
+                animationSpec = tween(durationMillis = 220, easing = StandardEasing)
+            ),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = spacing.space6)
+                    .graphicsLayer { translationY = dragOffsetY.value }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
+                shape = sheetShape,
+                color = colors.pageBg,
+                shadowElevation = spacing.space12,
+                border = if (colors.isDark) BorderStroke(spacing.borderMedium, colors.border) else null
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Header có thanh kéo + tiêu đề căn giữa + nút đóng tròn, hỗ trợ kéo xuống để đóng sheet
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(visible) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        if (dragOffsetY.value >= dismissThresholdPx) {
+                                            onDismiss()
+                                        } else {
+                                            scope.launch {
+                                                dragOffsetY.animateTo(
+                                                    0f,
+                                                    spring(stiffness = Spring.StiffnessMediumLow)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch {
+                                            dragOffsetY.animateTo(
+                                                0f,
+                                                spring(stiffness = Spring.StiffnessMediumLow)
+                                            )
+                                        }
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                        if (next > 0f || dragAmount > 0f) {
+                                            change.consume()
+                                            scope.launch { dragOffsetY.snapTo(next) }
+                                        }
+                                    }
+                                )
+                            }
+                            .padding(
+                                top = spacing.space10,
+                                bottom = spacing.space10,
+                                start = spacing.space14,
+                                end = spacing.space14
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(spacing.sheetHandleWidth)
+                                .height(spacing.sheetHandleHeight)
+                                .clip(CircleShape)
+                                .background(colors.handle)
+                        )
+                        Spacer(modifier = Modifier.height(spacing.space8))
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = if (isEn) "Related events" else "Sự kiện liên quan",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textStrong,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = spacing.avatarSmall + spacing.space6)
+                            )
+                            SheetCloseButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
+                        }
+                    }
+
+                    // Bộ lọc khoảng thời gian (Hôm nay / Hôm qua / 7 ngày qua / Tùy chọn ngày / Tùy chỉnh)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = spacing.space10)
+                            .padding(bottom = spacing.space8)
+                            .then(periodAnchorModifier)
+                            .clip(filterCardShape)
+                            .background(colors.surface)
+                    ) {
+                        FilterCellRow(
+                            icon = LucideIcons.Clock,
+                            badgeColor = WarningOrange,
+                            label = periodLabel,
+                            textColor = colors.textTitle,
+                            secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            isExpanded = isPeriodMenuExpanded,
+                            onClick = onTogglePeriodMenu
+                        )
+                    }
+
+                    // Danh sách sự kiện liên quan
+                    when {
+                        isLoading -> {
+                            EventCardSkeletonList(
+                                isListView = true,
+                                count = 4,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(top = spacing.space4)
+                            )
+                        }
+
+                        events.isEmpty() -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(horizontal = spacing.space16),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CommonEmptyState(
+                                    text = if (isEn) "No related events" else "Không có sự kiện liên quan"
+                                )
+                            }
+                        }
+
+                        else -> {
+                            LazyColumn(
+                                state = relatedListState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentPadding = PaddingValues(
+                                    top = spacing.space2,
+                                    bottom = navBarBottomDp + spacing.space20
+                                )
+                            ) {
+                                items(
+                                    items = events,
+                                    key = { relEv -> "rel_${relEv.uniqueKey()}" },
+                                    contentType = { CONTENT_TYPE_HISTORY_CARD }
+                                ) { relEv ->
+                                    val relCamName = relEv.cameraUuidOrNull?.let { cameraNameMap[it] }
+                                        ?: relEv.data?.cameraName?.takeIf { it.isNotBlank() }
+                                        ?: relEv.cameraName?.takeIf { it.isNotBlank() }
+                                        ?: fallbackCameraName
+                                        ?: "Camera"
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = spacing.space10, vertical = spacing.space5)
+                                    ) {
+                                        MobileEventCard(
+                                            event = relEv,
+                                            cameraName = relCamName,
+                                            isListView = true,
+                                            isSelected = relEv.id == activeEventId,
+                                            enableSharedElement = false,
+                                            onClick = { onSelectEvent(relEv) }
+                                        )
+                                    }
+                                }
+
+                                item(key = KEY_HISTORY_END) {
+                                    HistoryEndMessage(
+                                        text = if (isEn) "All events displayed" else "Đã hiển thị tất cả sự kiện"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryEndMessage(text: String) {
+    val spacing = MaterialTheme.spacing
+    val lineColor = MaterialTheme.appColors.textMuted.copy(alpha = 0.25f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = spacing.space28 + spacing.space2, vertical = spacing.space18),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.width(spacing.space48),
+            thickness = spacing.borderMedium,
+            color = lineColor
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.appColors.textMuted.copy(alpha = 0.75f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(horizontal = spacing.space12)
+        )
+        HorizontalDivider(
+            modifier = Modifier.width(spacing.space48),
+            thickness = spacing.borderMedium,
+            color = lineColor
         )
     }
 }

@@ -201,10 +201,10 @@ class EventRepository(
 
     suspend fun getFaceDataByProfileUUID(
         profileUUID: String,
-        count: Int,
+        count: Int? = null,
         from: Long,
         to: Long,
-        serviceId: Int?
+        serviceId: Int? = null
     ): Response<List<EventData>> =
         eventApi.getFaceDataByProfileUUID(
             profileUUID = profileUUID,
