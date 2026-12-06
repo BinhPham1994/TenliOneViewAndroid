@@ -32,7 +32,7 @@ import com.tenli.oneview.ui.theme.caption
 import com.tenli.oneview.ui.theme.spacing
 
 /** Độ mờ của icon trạng thái rỗng */
-private const val EMPTY_ICON_ALPHA = 0.6f
+private const val EMPTY_ICON_ALPHA = 0.68f
 
 private val MediaStagePillShape = RoundedCornerShape(50)
 
@@ -44,11 +44,11 @@ fun CommonEmptyState(
     subtitle: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    iconSize: Dp = MaterialTheme.spacing.iconLarge
+    iconSize: Dp = MaterialTheme.spacing.iconRegular
 ) {
     val spacing = MaterialTheme.spacing
     val colors = MaterialTheme.appColors
-    val badgeSize = (iconSize * 1.9f).coerceAtLeast(spacing.avatarLarge)
+    val badgeSize = (iconSize * 2.1f).coerceAtLeast(spacing.iconButtonLarge)
 
     Column(
         modifier = modifier
@@ -71,37 +71,37 @@ fun CommonEmptyState(
                 modifier = Modifier.size(iconSize)
             )
         }
-        Spacer(modifier = Modifier.height(spacing.space12))
+        Spacer(modifier = Modifier.height(spacing.space10))
         Text(
             text = text,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
-            color = colors.textTitle,
+            color = colors.textMuted,
             textAlign = TextAlign.Center
         )
         if (!subtitle.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(spacing.space4))
+            Spacer(modifier = Modifier.height(spacing.space3))
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textMuted,
+                style = MaterialTheme.typography.caption,
+                color = colors.textMuted.copy(alpha = 0.78f),
                 textAlign = TextAlign.Center
             )
         }
         if (!actionLabel.isNullOrBlank() && onAction != null) {
-            Spacer(modifier = Modifier.height(spacing.space14))
+            Spacer(modifier = Modifier.height(spacing.space12))
             Box(
                 modifier = Modifier
                     .heightIn(min = spacing.buttonHeightSmall)
                     .clip(MediaStagePillShape)
                     .background(colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.12f))
                     .clickable(onClick = onAction)
-                    .padding(horizontal = spacing.space18, vertical = spacing.space8),
+                    .padding(horizontal = spacing.space16, vertical = spacing.space6),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = actionLabel,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.activeContent
                 )
@@ -134,13 +134,13 @@ fun MediaStageEmptyState(
         if (forceDark) onMedia.copy(alpha = 0.10f) else colors.controlBg
     }
     val iconTint = remember(forceDark, onMedia, colors.textMuted) {
-        if (forceDark) onMedia.copy(alpha = 0.72f) else colors.textMuted.copy(alpha = 0.72f)
+        if (forceDark) onMedia.copy(alpha = EMPTY_ICON_ALPHA) else colors.textMuted.copy(alpha = EMPTY_ICON_ALPHA)
     }
-    val titleColor = remember(forceDark, onMedia, colors.textTitle) {
-        if (forceDark) onMedia.copy(alpha = 0.88f) else colors.textTitle
+    val titleColor = remember(forceDark, onMedia, colors.textMuted) {
+        if (forceDark) onMedia.copy(alpha = 0.78f) else colors.textMuted
     }
     val subtitleColor = remember(forceDark, onMedia, colors.textMuted) {
-        if (forceDark) onMedia.copy(alpha = 0.56f) else colors.textMuted
+        if (forceDark) onMedia.copy(alpha = 0.54f) else colors.textMuted.copy(alpha = 0.78f)
     }
     val actionBg = remember(forceDark, onMedia, colors.accent, colors.isDark) {
         if (forceDark) {
@@ -176,11 +176,11 @@ fun MediaStageEmptyState(
             )
         }
 
-        Spacer(modifier = Modifier.height(spacing.space10))
+        Spacer(modifier = Modifier.height(spacing.space8))
 
         Text(
             text = text,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = titleColor,
             textAlign = TextAlign.Center,

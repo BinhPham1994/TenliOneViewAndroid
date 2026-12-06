@@ -162,6 +162,7 @@ import com.tenli.oneview.ui.component.CommonEmptyState
 import com.tenli.oneview.ui.component.EventCardSkeletonList
 import com.tenli.oneview.ui.component.IconBadge
 import com.tenli.oneview.ui.component.LiveStreamPlayer
+import com.tenli.oneview.ui.component.MediaStageEmptyState
 import com.tenli.oneview.ui.component.MobileEventCard
 import com.tenli.oneview.ui.component.MobileFilterBottomSheet
 import com.tenli.oneview.ui.component.MobileFullScreenOverlay
@@ -1665,11 +1666,15 @@ private fun MobileLiveCameraScreen(
                 ) {
                     MobileTopBar(
                         title = selectedCamera.camera.name,
-                        leftAction = {
-                            com.tenli.oneview.ui.component.SheetBackButton(
-                                onClick = onBackClick,
-                                icon = LucideIcons.ChevronDown
-                            )
+                        leftAction = if (activeDetailTab == CameraDetailTab.LIVE) {
+                            {
+                                com.tenli.oneview.ui.component.SheetBackButton(
+                                    onClick = onBackClick,
+                                    icon = LucideIcons.ChevronDown
+                                )
+                            }
+                        } else {
+                            null
                         },
                         rightAction = {
                             when (activeDetailTab) {
@@ -3604,35 +3609,18 @@ private fun MobileCameraSnapshotCard(
                     }
                 )
             } else if (hasSnapKey) {
-                Column(
+                Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = spacing.space8),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .size(spacing.avatarMedium)
+                        .clip(CircleShape)
+                        .background(colors.controlBg),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(spacing.iconButton)
-                            .clip(CircleShape)
-                            .background(colors.controlBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isOffline) LucideIcons.VideoOff else LucideIcons.ImageOff,
-                            contentDescription = null,
-                            tint = noImageTint,
-                            modifier = Modifier.size(spacing.iconSmallMedium)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(spacing.space5))
-                    Text(
-                        text = if (isEn) "No preview" else "Chưa có ảnh",
-                        style = MaterialTheme.typography.micro,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    Icon(
+                        imageVector = if (isOffline) LucideIcons.VideoOff else LucideIcons.ImageOff,
+                        contentDescription = null,
+                        tint = noImageTint,
+                        modifier = Modifier.size(spacing.iconRegular)
                     )
                 }
             }
@@ -4144,7 +4132,11 @@ fun CameraGridItem(
                         selectedCamera.streamUrl.startsWith("error://failed") -> if (isEn) "Camera connection error" else "Lỗi kết nối camera"
                         else -> if (isEn) "Video load error" else "Lỗi tải video"
                     }
-                    CommonEmptyState(text = errorMsg)
+                    MediaStageEmptyState(
+                        icon = LucideIcons.VideoOff,
+                        text = errorMsg,
+                        forceDark = isFullscreen
+                    )
                 }
             }
 

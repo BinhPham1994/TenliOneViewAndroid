@@ -949,9 +949,11 @@ fun EventDetailScreen(
                                         showPeriodMenu = nextOpen && periodAnchorRect != null
                                     },
                                     onSelectEvent = { relEv ->
-                                        closeRelatedEventsSheet()
-                                        viewModel.selectRelatedEvent(relEv)
-                                        resetMediaState()
+                                        showPeriodMenu = false
+                                        if (relEv.id != event.id) {
+                                            viewModel.selectRelatedEvent(relEv)
+                                            resetMediaState()
+                                        }
                                     },
                                     onDismiss = ::closeRelatedEventsSheet
                                 )

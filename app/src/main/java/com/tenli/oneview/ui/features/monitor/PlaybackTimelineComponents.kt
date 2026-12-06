@@ -206,6 +206,8 @@ internal fun CameraPlaybackTimelineContent(
     val clips = uiState.playbackTimelineClips
     val segments = uiState.playbackTimelineSegments
     val hourBuckets = uiState.playbackHourBuckets
+    val hasClips = clips.isNotEmpty()
+    val showRecordControls = hasClips || uiState.isPlaybackRecording || uiState.isExportingPlaybackRecording
 
     val fallbackCursorMs = remember(clips, dayEndMs) {
         clips.lastOrNull()?.startMs ?: minOf(dayEndMs, System.currentTimeMillis())
@@ -229,6 +231,12 @@ internal fun CameraPlaybackTimelineContent(
     }
 
     val currentOnExclusionChanged by rememberUpdatedState(onHorizontalTouchExclusionChanged)
+    LaunchedEffect(hasClips) {
+        if (!hasClips) {
+            currentOnExclusionChanged("pb_timeline_ruler", null)
+            currentOnExclusionChanged("pb_hour_strip", null)
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
             currentOnExclusionChanged("pb_timeline_ruler", null)
@@ -347,245 +355,237 @@ internal fun CameraPlaybackTimelineContent(
                                 modifier = Modifier.size(14.dp)
                             )
                         }
-                        PlaybackRecordActionControls(
-                            canRecord = activePlaybackVideo != null && clips.isNotEmpty(),
-                            isRecording = uiState.isPlaybackRecording,
-                            isExporting = uiState.isExportingPlaybackRecording,
-                            recordingStartMs = uiState.playbackRecordingStartMs,
-                            liveRecordingEndMsProvider = liveRecordingEndMsProvider,
-                            isEn = isEn,
-                            onStartRecording = {
-                                runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                                onStartRecording()
-                            },
-                            onStopRecording = {
-                                runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                                onStopRecording()
-                            },
-                            onCancelRecording = {
-                                runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                                onCancelRecording()
-                            }
-                        )
+                        if (showRecordControls) {
+                            PlaybackRecordActionControls(
+                                canRecord = activePlaybackVideo != null && hasClips,
+                                isRecording = uiState.isPlaybackRecording,
+                                isExporting = uiState.isExportingPlaybackRecording,
+                                recordingStartMs = uiState.playbackRecordingStartMs,
+                                liveRecordingEndMsProvider = liveRecordingEndMsProvider,
+                                isEn = isEn,
+                                onStartRecording = {
+                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                    onStartRecording()
+                                },
+                                onStopRecording = {
+                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                    onStopRecording()
+                                },
+                                onCancelRecording = {
+                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                    onCancelRecording()
+                                }
+                            )
+                        }
                     }
                 }
 
-                // 1b. Thước Timeline 24h tương tác (Canvas 120Hz: kéo tua + quán tính + pinch-zoom)
-                PlaybackTimelineRuler(
-                    dayStartMs = selectedDateMs,
-                    dayEndMs = dayEndMs,
-                    isToday = isToday,
-                    segments = segments,
-                    visibleWindowMs = visibleWindowMs,
-                    liveCursorMsProvider = liveCursorMsProvider,
-                    isRecording = uiState.isPlaybackRecording,
-                    recordingStartMs = uiState.playbackRecordingStartMs,
-                    liveRecordingEndMsProvider = liveRecordingEndMsProvider,
-                    isScrubbing = isScrubbing,
-                    onScrubbingChange = { scrubbing, previewMs ->
-                        isScrubbing = scrubbing
-                        scrubPreviewMs = previewMs
-                    },
-                    onVisibleWindowChange = { nextWindow ->
-                        visibleWindowMs = nextWindow.coerceIn(MIN_VISIBLE_WINDOW_MS, MAX_VISIBLE_WINDOW_MS)
-                    },
-                    onSeekCommit = { targetMs ->
-                        onSeekToTime(targetMs)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(104.dp)
-                        .onGloballyPositioned { coords ->
-                            currentOnExclusionChanged("pb_timeline_ruler", coords.boundsInWindow())
-                        }
-                )
-
-                // 1d. Thanh điều khiển phát lại: [Tốc độ] | [-15s] | (Phát / Tạm dừng) | [+15s] | [Âm thanh]
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = spacing.space2),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    val controlsEnabled = clips.isNotEmpty()
-                    val isCustomSpeed = abs(uiState.playbackSpeed - 1f) > 0.05f
-
-                    // Tốc độ phát (1x / 2x / 4x / 0.5x)
-                    TimelineControlPillButton(
-                        enabled = controlsEnabled,
-                        highlighted = isCustomSpeed,
-                        onClick = {
-                            runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                            onCycleSpeed()
-                        }
-                    ) { tint ->
-                        Text(
-                            text = formatSpeedLabel(uiState.playbackSpeed),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = tint
-                        )
-                    }
-
-                    // Tua lùi 15s
-                    TimelineControlPillButton(
-                        enabled = controlsEnabled,
-                        highlighted = false,
-                        onClick = {
-                            runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                            onJumpBy(-JUMP_DELTA_MS)
-                        }
-                    ) { tint ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                imageVector = LucideIcons.RotateCcw,
-                                contentDescription = "-15s",
-                                tint = tint,
-                                modifier = Modifier.size(spacing.iconXSmall)
-                            )
-                            Text(
-                                text = "15s",
-                                style = MaterialTheme.typography.micro,
-                                fontWeight = FontWeight.SemiBold,
-                                color = tint
-                            )
-                        }
-                    }
-
-                    // Nút chính: Phát / Tạm dừng
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .alpha(if (controlsEnabled) 1f else 0.45f)
-                            .clip(CircleShape)
-                            .background(colors.accent)
-                            .clickable(enabled = controlsEnabled) {
-                                runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                                if (activePlaybackVideo == null && clips.isNotEmpty()) {
-                                    val targetMs = liveCursorMsProvider().takeIf { it in selectedDateMs..dayEndMs }
-                                        ?: fallbackCursorMs
-                                    onSeekToTime(targetMs)
-                                } else {
-                                    onSetPlaying(!isPlaybackPlaying)
+                when {
+                    hasClips -> {
+                        // 1b. Thước Timeline 24h tương tác (Canvas 120Hz: kéo tua + quán tính + pinch-zoom)
+                        PlaybackTimelineRuler(
+                            dayStartMs = selectedDateMs,
+                            dayEndMs = dayEndMs,
+                            isToday = isToday,
+                            segments = segments,
+                            visibleWindowMs = visibleWindowMs,
+                            liveCursorMsProvider = liveCursorMsProvider,
+                            isRecording = uiState.isPlaybackRecording,
+                            recordingStartMs = uiState.playbackRecordingStartMs,
+                            liveRecordingEndMsProvider = liveRecordingEndMsProvider,
+                            isScrubbing = isScrubbing,
+                            onScrubbingChange = { scrubbing, previewMs ->
+                                isScrubbing = scrubbing
+                                scrubPreviewMs = previewMs
+                            },
+                            onVisibleWindowChange = { nextWindow ->
+                                visibleWindowMs = nextWindow.coerceIn(MIN_VISIBLE_WINDOW_MS, MAX_VISIBLE_WINDOW_MS)
+                            },
+                            onSeekCommit = { targetMs ->
+                                onSeekToTime(targetMs)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(104.dp)
+                                .onGloballyPositioned { coords ->
+                                    currentOnExclusionChanged("pb_timeline_ruler", coords.boundsInWindow())
                                 }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaybackPlaying) LucideIcons.Pause else LucideIcons.Play,
-                            contentDescription = if (isPlaybackPlaying) {
-                                if (isEn) "Pause" else "Tạm dừng"
-                            } else {
-                                if (isEn) "Play" else "Phát"
-                            },
-                            tint = colors.onAccent,
-                            modifier = Modifier.size(spacing.iconRegular)
                         )
-                    }
 
-                    // Tua tới 15s
-                    TimelineControlPillButton(
-                        enabled = controlsEnabled,
-                        highlighted = false,
-                        onClick = {
-                            runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                            onJumpBy(JUMP_DELTA_MS)
-                        }
-                    ) { tint ->
+                        // 1d. Thanh điều khiển phát lại: [Tốc độ] | [-15s] | (Phát / Tạm dừng) | [+15s] | [Âm thanh]
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = spacing.space2),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            Text(
-                                text = "15s",
-                                style = MaterialTheme.typography.micro,
-                                fontWeight = FontWeight.SemiBold,
-                                color = tint
-                            )
-                            Icon(
-                                imageVector = LucideIcons.RotateCw,
-                                contentDescription = "+15s",
-                                tint = tint,
-                                modifier = Modifier.size(spacing.iconXSmall)
-                            )
+                            val isCustomSpeed = abs(uiState.playbackSpeed - 1f) > 0.05f
+
+                            // Tốc độ phát (1x / 2x / 4x / 0.5x)
+                            TimelineControlPillButton(
+                                enabled = true,
+                                highlighted = isCustomSpeed,
+                                onClick = {
+                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                    onCycleSpeed()
+                                }
+                            ) { tint ->
+                                Text(
+                                    text = formatSpeedLabel(uiState.playbackSpeed),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tint
+                                )
+                            }
+
+                            // Tua lùi 15s
+                            TimelineControlPillButton(
+                                enabled = true,
+                                highlighted = false,
+                                onClick = {
+                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                    onJumpBy(-JUMP_DELTA_MS)
+                                }
+                            ) { tint ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = LucideIcons.RotateCcw,
+                                        contentDescription = "-15s",
+                                        tint = tint,
+                                        modifier = Modifier.size(spacing.iconXSmall)
+                                    )
+                                    Text(
+                                        text = "15s",
+                                        style = MaterialTheme.typography.micro,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tint
+                                    )
+                                }
+                            }
+
+                            // Nút chính: Phát / Tạm dừng
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent)
+                                    .clickable {
+                                        runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                        if (activePlaybackVideo == null) {
+                                            val targetMs = liveCursorMsProvider().takeIf { it in selectedDateMs..dayEndMs }
+                                                ?: fallbackCursorMs
+                                            onSeekToTime(targetMs)
+                                        } else {
+                                            onSetPlaying(!isPlaybackPlaying)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaybackPlaying) LucideIcons.Pause else LucideIcons.Play,
+                                    contentDescription = if (isPlaybackPlaying) {
+                                        if (isEn) "Pause" else "Tạm dừng"
+                                    } else {
+                                        if (isEn) "Play" else "Phát"
+                                    },
+                                    tint = colors.onAccent,
+                                    modifier = Modifier.size(spacing.iconRegular)
+                                )
+                            }
+
+                            // Tua tới 15s
+                            TimelineControlPillButton(
+                                enabled = true,
+                                highlighted = false,
+                                onClick = {
+                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                    onJumpBy(JUMP_DELTA_MS)
+                                }
+                            ) { tint ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "15s",
+                                        style = MaterialTheme.typography.micro,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tint
+                                    )
+                                    Icon(
+                                        imageVector = LucideIcons.RotateCw,
+                                        contentDescription = "+15s",
+                                        tint = tint,
+                                        modifier = Modifier.size(spacing.iconXSmall)
+                                    )
+                                }
+                            }
+
+                            // Tắt / bật âm thanh
+                            TimelineControlPillButton(
+                                enabled = true,
+                                highlighted = uiState.isPlaybackMuted,
+                                onClick = {
+                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                    onToggleMute()
+                                }
+                            ) { tint ->
+                                Icon(
+                                    imageVector = if (uiState.isPlaybackMuted) LucideIcons.VolumeX else LucideIcons.Volume2,
+                                    contentDescription = if (uiState.isPlaybackMuted) {
+                                        if (isEn) "Unmute" else "Bật âm thanh"
+                                    } else {
+                                        if (isEn) "Mute" else "Tắt âm thanh"
+                                    },
+                                    tint = tint,
+                                    modifier = Modifier.size(spacing.iconSmall)
+                                )
+                            }
                         }
                     }
 
-                    // Tắt / bật âm thanh
-                    TimelineControlPillButton(
-                        enabled = controlsEnabled,
-                        highlighted = uiState.isPlaybackMuted,
-                        onClick = {
-                            runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                            onToggleMute()
+                    uiState.isLoadingPlaybacks -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = spacing.space28),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isTabVisible) {
+                                WaveDotsLoading()
+                            }
                         }
-                    ) { tint ->
-                        Icon(
-                            imageVector = if (uiState.isPlaybackMuted) LucideIcons.VolumeX else LucideIcons.Volume2,
-                            contentDescription = if (uiState.isPlaybackMuted) {
-                                if (isEn) "Unmute" else "Bật âm thanh"
-                            } else {
-                                if (isEn) "Mute" else "Tắt âm thanh"
-                            },
-                            tint = tint,
-                            modifier = Modifier.size(spacing.iconSmall)
-                        )
+                    }
+
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = spacing.space12, bottom = spacing.space20),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CommonEmptyState(
+                                icon = LucideIcons.VideoOff,
+                                text = if (isEn) {
+                                    "No recordings on this day"
+                                } else {
+                                    "Không có bản ghi hình trong ngày này"
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
 
         // =========================================================================
-        // 2. Nội dung bên dưới thẻ Timeline: Loading / Empty / Khung giờ + Clip
+        // 2. Dải chọn nhanh theo khung giờ có bản ghi (21:00, 20:00, 19:00...)
         // =========================================================================
-        if (uiState.isLoadingPlaybacks && clips.isEmpty()) {
-            item(key = "pb_loading_state", contentType = "pb_loading") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = spacing.space28, bottom = spacing.space16),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isTabVisible) {
-                        WaveDotsLoading()
-                    }
-                }
-            }
-        } else if (clips.isEmpty()) {
-            item(key = "pb_empty_state", contentType = "pb_empty") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = spacing.space10)
-                        .padding(top = spacing.space12)
-                        .clip(cardShape)
-                        .background(colors.surface)
-                        .padding(vertical = spacing.space20, horizontal = spacing.space16),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    CommonEmptyState(
-                        icon = LucideIcons.VideoOff,
-                        text = if (isEn) {
-                            "No recordings on this day"
-                        } else {
-                            "Không có bản ghi hình trong ngày này"
-                        },
-                        subtitle = if (isEn) {
-                            "Try switching to an earlier date"
-                        } else {
-                            "Thử chuyển sang ngày trước đó để xem lại"
-                        },
-                        actionLabel = if (isEn) "Previous day" else "Xem ngày trước",
-                        onAction = { onStepDate(-1) }
-                    )
-                }
-            }
-        } else {
-            // 2a. Dải chọn nhanh theo khung giờ có bản ghi (21:00, 20:00, 19:00...)
+        if (hasClips && hourBuckets.isNotEmpty()) {
             item(key = "pb_hours_section", contentType = "pb_hours") {
                 val hourRowState = rememberLazyListState()
                 LaunchedEffect(activeHour, hourBuckets.size) {
