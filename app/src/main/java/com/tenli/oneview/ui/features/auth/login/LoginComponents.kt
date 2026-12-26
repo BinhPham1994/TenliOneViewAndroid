@@ -329,7 +329,7 @@ internal fun LoginCheckbox(
     }
 }
 
-/** Nút dạng viên nhỏ ở góc trên (chọn ngôn ngữ / giao diện). */
+/** Nút gọn nền trong suốt ở góc trên màn đăng nhập (chọn ngôn ngữ / giao diện). */
 @Composable
 internal fun LoginTopPill(
     onClick: () -> Unit,
@@ -341,7 +341,6 @@ internal fun LoginTopPill(
         modifier = modifier
             .height(spacing.space32)
             .clip(RoundedCornerShape(spacing.radiusSmall))
-            .background(MaterialTheme.appColors.buttonSecondaryBg)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

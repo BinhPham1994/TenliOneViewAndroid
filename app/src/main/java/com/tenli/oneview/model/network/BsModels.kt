@@ -144,6 +144,61 @@ data class VmsEventCountByTypeModel(
     val maxTime: Double? = null
 )
 
+@Immutable
+data class VmsEventStatisticalOverTimeModel(
+    val time: Long = 0L,
+    val date: String = "",
+    val hour: Int = 0,
+    val value: String = "0"
+) {
+    fun intValue(): Int = value.trim().toDoubleOrNull()?.toInt() ?: 0
+}
+
+@Immutable
+data class VmsEventCountByCameraModel(
+    @SerializedName("cameraUUID", alternate = ["camera_uuid", "cameraUuid", "camerauuid"])
+    val cameraUUID: String = "",
+    val count: Double = 0.0
+)
+
+@Immutable
+data class VehicleQuickCountModel(
+    val label: String = "",
+    val count: Double = 0.0
+)
+
+@Immutable
+data class VehicleCountByPrefixModel(
+    @SerializedName("plate_prefix", alternate = ["platePrefix", "prefix"])
+    val platePrefix: String = "",
+    val count: Double = 0.0
+)
+
+@Immutable
+data class UniformCountByLabelModel(
+    val label: String = "",
+    val count: Double = 0.0
+)
+
+@Immutable
+data class EventProfileGroupRecursiveCount(
+    val count: Double = 0.0,
+    val pcount: Double = 0.0
+)
+
+@Immutable
+data class EventProfileGroupCountModel(
+    @SerializedName("group_id", alternate = ["groupId"])
+    val groupId: Int? = null,
+    @SerializedName("group_uuid", alternate = ["groupUuid", "groupUUID"])
+    val groupUuid: String? = null,
+    @SerializedName("group_name", alternate = ["groupName", "name"])
+    val groupName: String? = null,
+    val count: Double = 0.0,
+    val pcount: Double = 0.0,
+    val recursive: EventProfileGroupRecursiveCount? = null
+)
+
 // ==================== Event Config & Notification Settings ====================
 
 data class UserNotificationGlobalSetting(

@@ -1,6 +1,7 @@
 package com.tenli.oneview.model.network
 
 import androidx.compose.runtime.Immutable
+import com.google.gson.JsonElement
 import com.google.gson.annotations.SerializedName
 
 // ==================== AI Service ====================
@@ -111,9 +112,27 @@ data class EventDataDetail(
     val video: String? = null,
     val videoUrl: String? = null,
     val cropImage: String? = null,
+    @SerializedName("crop_image")
+    val cropImageSnake: String? = null,
     val name: String? = null,
     val box: List<Double>? = null,
+    val cropBox: List<Double>? = null,
+    @SerializedName("crop_box")
+    val cropBoxSnake: List<Double>? = null,
     val value: String? = null,
+    val code: String? = null,
+    val qrcode: JsonElement? = null,
+    val qrCode: JsonElement? = null,
+    val orderCode: String? = null,
+    @SerializedName("order_code")
+    val orderCodeSnake: String? = null,
+    val container: JsonElement? = null,
+    val containerCode: String? = null,
+    @SerializedName("container_code")
+    val containerCodeSnake: String? = null,
+    val isoCode: String? = null,
+    @SerializedName("iso_code")
+    val isoCodeSnake: String? = null,
     val face: FaceData? = null,
     val hat: ObjectData? = null,
     val card: ObjectData? = null,
@@ -153,6 +172,8 @@ data class EventDataDetail(
     val weapon: WeaponData? = null,
     val similarity: Double = 0.0,
     val containerId: String? = null,
+    @SerializedName("container_id")
+    val containerIdSnake: String? = null,
     val cameraUUID: String? = null,
     @SerializedName("cameraUuid")
     val cameraUuidCamel: String? = null,

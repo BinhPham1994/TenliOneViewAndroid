@@ -13,8 +13,9 @@ data class MainUiState(
 
 enum class MainTab(val route: String) {
     Home("home"),
-    Monitor("monitor"),
     Event("event"),
+    Dashboard("dashboard"),
+    Monitor("monitor"),
     Setting("setting")
 }
 

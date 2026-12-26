@@ -54,6 +54,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
@@ -75,6 +76,7 @@ import com.tenli.oneview.ui.component.rememberIsEnglish
 import com.tenli.oneview.ui.features.auth.login.LoginScreen
 import com.tenli.oneview.ui.features.splash.SplashDestination
 import com.tenli.oneview.ui.features.splash.SplashViewModel
+import com.tenli.oneview.ui.features.splash.TenliSplashOverlay
 import com.tenli.oneview.ui.navigation.AppNavigation
 import com.tenli.oneview.ui.navigation.PendingEventNav
 import com.tenli.oneview.ui.theme.LucideIcons
@@ -103,6 +105,7 @@ class MainActivity : ComponentActivity() {
 
     private val splashViewModel: SplashViewModel by viewModels { SplashViewModel.Factory }
     private var pendingEventNav by mutableStateOf<PendingEventNav?>(null)
+    private var showAnimatedSplash by mutableStateOf(false)
 
     private val appUpdateManager: AppUpdateManager by lazy { AppUpdateManagerFactory.create(this) }
     private var updateRetryCount = 0
@@ -142,6 +145,10 @@ class MainActivity : ComponentActivity() {
         splashScreen.setKeepOnScreenCondition {
             splashViewModel.uiState.value.destination is SplashDestination.Loading
         }
+        // Gỡ ngay màn hình splash tĩnh của hệ thống khi Frame 1 đã dựng xong để chuyển liền mạch sang TenliSplashOverlay
+        splashScreen.setOnExitAnimationListener { provider ->
+            provider.remove()
+        }
 
         // Chỉ xử lý intent & kiểm tra cập nhật ở lần tạo đầu (không lặp lại khi recreate do đổi ngôn ngữ)
         val isInitialCreate = savedInstanceState == null
@@ -150,6 +157,8 @@ class MainActivity : ComponentActivity() {
             intent.extractEventId()?.let { rawId ->
                 pendingEventNav = PendingEventNav(eventId = rawId, isColdStart = true)
             }
+            // Hiển thị hiệu ứng Splash thương hiệu ở lần mở app bình thường (bỏ qua nếu đi thẳng từ thông báo vào sự kiện)
+            showAnimatedSplash = pendingEventNav == null
         }
         // Hoãn tác vụ nền sau Frame 1 (WorkManager, cache tab phụ, kiểm tra cập nhật Play Store) để Splash đóng nhanh nhất
         window.decorView.post {
@@ -173,31 +182,47 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                when (uiState.destination) {
-                    is SplashDestination.Login -> {
-                        Surface(
-                            modifier = Modifier.fillMaxSize(),
-                            color = MaterialTheme.colorScheme.background
-                        ) {
-                            LoginScreen(onLoginSuccess = splashViewModel::navigateToMain)
-                        }
-                    }
-
-                    is SplashDestination.Main -> {
-                        AppNavigation(
-                            onLogoutRequest = splashViewModel::logout,
-                            pendingEventNav = pendingEventNav,
-                            onEventNavConsumed = {
-                                pendingEventNav = null
-                                intent.clearEventIdExtras()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (uiState.destination) {
+                        is SplashDestination.Login -> {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = MaterialTheme.colorScheme.background
+                            ) {
+                                LoginScreen(
+                                    isSplashActive = showAnimatedSplash,
+                                    onLoginSuccess = splashViewModel::navigateToMain
+                                )
                             }
-                        )
+                        }
 
-                        // Vẽ sau AppNavigation để các dialog xin quyền nằm trên cùng (và BackHandler được ưu tiên)
-                        StartupPermissionDialogs()
+                        is SplashDestination.Main -> {
+                            AppNavigation(
+                                onLogoutRequest = splashViewModel::logout,
+                                pendingEventNav = pendingEventNav,
+                                onEventNavConsumed = {
+                                    pendingEventNav = null
+                                    intent.clearEventIdExtras()
+                                }
+                            )
+
+                            // Vẽ sau AppNavigation và chỉ hiện khi Splash đã kết thúc để không che hiệu ứng mở màn
+                            if (!showAnimatedSplash) {
+                                StartupPermissionDialogs()
+                            }
+                        }
+
+                        is SplashDestination.Loading -> { /* Keep Splash */ }
                     }
 
-                    is SplashDestination.Loading -> { /* Keep Splash */ }
+                    if (showAnimatedSplash) {
+                        TenliSplashOverlay(
+                            onFinished = { showAnimatedSplash = false },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(200f)
+                        )
+                    }
                 }
             }
         }

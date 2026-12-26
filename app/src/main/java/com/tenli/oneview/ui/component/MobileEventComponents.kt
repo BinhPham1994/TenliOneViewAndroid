@@ -1251,7 +1251,12 @@ private class EventCardImages(
     val faceCropUrl: String?
 )
 
-private fun resolveCardImages(event: EventData, cameraName: String, domain: String): EventCardImages {
+private fun resolveCardImages(
+    event: EventData,
+    cameraName: String,
+    domain: String,
+    isListView: Boolean
+): EventCardImages {
     val resolvedCameraName = cameraName.takeIf {
         it.isNotBlank() && !isUuidString(it) && !it.equals("Camera", ignoreCase = true)
     }
@@ -1259,12 +1264,16 @@ private fun resolveCardImages(event: EventData, cameraName: String, domain: Stri
         ?: event.cameraName?.takeIf { it.isNotBlank() && !isUuidString(it) }
         ?: ""
     val faceUrl = AiTypeHelper.getFaceCropUrl(event, domain)
-    val snapUrl = AiTypeHelper.getSnapshotUrl(event, domain)
     val fullUrl = AiTypeHelper.getFullImageUrl(event, domain)
+    val snapUrl = if (isListView || fullUrl.isEmpty()) {
+        AiTypeHelper.getSnapshotUrl(event, domain)
+    } else {
+        ""
+    }
     val fullImageUrl = fullUrl.ifEmpty { snapUrl }.ifEmpty { null }
     return EventCardImages(
         cameraName = resolvedCameraName,
-        snapshotUrl = (faceUrl ?: snapUrl.ifEmpty { fullUrl }).ifEmpty { null },
+        snapshotUrl = if (isListView) (faceUrl ?: snapUrl.ifEmpty { fullUrl }).ifEmpty { null } else null,
         fullImageUrl = fullImageUrl,
         faceCropUrl = faceUrl?.takeIf { it.isNotBlank() && it != fullImageUrl }
     )
@@ -1373,6 +1382,7 @@ private class CardPressIndicationNode(
 fun MobileEventCard(
     event: EventData,
     cameraName: String,
+    modifier: Modifier = Modifier,
     isListView: Boolean = true,
     isSelected: Boolean = false,
     enableSharedElement: Boolean = false,
@@ -1386,33 +1396,31 @@ fun MobileEventCard(
     val domain = UserSession.domain
     val eventKey = "${event.serviceId}_${event.id}_${event.time}"
 
-    val images = remember(eventKey, cameraName, domain) {
-        resolveCardImages(event, cameraName, domain)
-    }
-
-    val context = LocalContext.current
-    val currentOnClick by rememberUpdatedState(onClick)
-    val fullPrewarmUrl = images.fullImageUrl?.takeIf { isListView && it.isNotEmpty() && it != images.snapshotUrl }
-
-    val handleCardClick: () -> Unit = remember(context, fullPrewarmUrl) {
-        {
-            if (fullPrewarmUrl != null) {
-                coil.Coil.imageLoader(context).enqueue(
-                    ImageRequest.Builder(context)
-                        .data(fullPrewarmUrl)
-                        .size(1280, 720)
-                        .precision(Precision.INEXACT)
-                        .allowHardware(true)
-                        .memoryCacheKey("${fullPrewarmUrl}_1280x720")
-                        .diskCacheKey(fullPrewarmUrl.substringBefore('?'))
-                        .build()
-                )
-            }
-            currentOnClick()
-        }
+    val images = remember(eventKey, cameraName, domain, isListView) {
+        resolveCardImages(event, cameraName, domain, isListView)
     }
 
     if (isListView) {
+        val context = LocalContext.current
+        val currentOnClick by rememberUpdatedState(onClick)
+        val fullPrewarmUrl = images.fullImageUrl?.takeIf { it.isNotEmpty() && it != images.snapshotUrl }
+        val handleCardClick: () -> Unit = remember(context, fullPrewarmUrl) {
+            {
+                if (fullPrewarmUrl != null) {
+                    coil.Coil.imageLoader(context).enqueue(
+                        ImageRequest.Builder(context)
+                            .data(fullPrewarmUrl)
+                            .size(1280, 720)
+                            .precision(Precision.INEXACT)
+                            .allowHardware(true)
+                            .memoryCacheKey("${fullPrewarmUrl}_1280x720")
+                            .diskCacheKey(fullPrewarmUrl.substringBefore('?'))
+                            .build()
+                    )
+                }
+                currentOnClick()
+            }
+        }
         val baseBgColor = when {
             !isSelected -> colors.surface
             colors.isDark -> SelectedCardBgDark
@@ -1422,6 +1430,7 @@ fun MobileEventCard(
             event = event,
             eventKey = eventKey,
             images = images,
+            modifier = modifier,
             isEn = isEn,
             baseBgColor = baseBgColor,
             enableSharedElement = enableSharedElement,
@@ -1432,12 +1441,13 @@ fun MobileEventCard(
             event = event,
             eventKey = eventKey,
             images = images,
+            modifier = modifier,
             isEn = isEn,
             enableSharedElement = enableSharedElement,
             showBadge = showGridBadge,
             imageWidthPx = imageWidthPx,
             imageHeightPx = imageHeightPx,
-            onClick = handleCardClick
+            onClick = onClick
         )
     }
 }
@@ -1448,6 +1458,7 @@ private fun EventListCard(
     event: EventData,
     eventKey: String,
     images: EventCardImages,
+    modifier: Modifier = Modifier,
     isEn: Boolean,
     baseBgColor: Color,
     enableSharedElement: Boolean,
@@ -1497,7 +1508,7 @@ private fun EventListCard(
     }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(
                 interactionSource = null,
@@ -1584,6 +1595,7 @@ private fun EventGridCard(
     event: EventData,
     eventKey: String,
     images: EventCardImages,
+    modifier: Modifier = Modifier,
     isEn: Boolean,
     enableSharedElement: Boolean,
     showBadge: Boolean = true,
@@ -1597,11 +1609,16 @@ private fun EventGridCard(
     val typography = MaterialTheme.typography
     val onMedia = colors.onMedia
 
-    val sentenceParts = remember(eventKey, images.cameraName, isEn) {
-        AiTypeHelper.getEventSentenceParts(event, images.cameraName, isEn)
+    // Bỏ qua toàn bộ tính toán nhãn/màu khi thẻ không hiển thị badge (phần lớn thẻ trên kệ bài AI Trang chủ)
+    val badgePair = remember(eventKey, isEn, showBadge) {
+        if (showBadge) {
+            AiTypeHelper.getEventBadgeLabel(event, isEn) to AiTypeHelper.getAiColor(event)
+        } else {
+            null
+        }
     }
-    val badgeLabel = sentenceParts.subject
-    val badgeColor = sentenceParts.color
+    val badgeLabel = badgePair?.first.orEmpty()
+    val badgeColor = badgePair?.second ?: Color.Transparent
     val (formattedTime, formattedDate) = remember(event.time, isEn) {
         formatGridEventTimeAndDate(event.time, isEn)
     }
@@ -1619,7 +1636,7 @@ private fun EventGridCard(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .aspectRatio(THUMBNAIL_ASPECT_RATIO)
             .clickable(
@@ -1649,6 +1666,7 @@ private fun EventGridCard(
                     .size(FACE_CROP_REQUEST_WIDTH_PX, FACE_CROP_REQUEST_HEIGHT_PX)
                     .precision(Precision.INEXACT)
                     .allowHardware(true)
+                    .allowRgb565(true)
                     .crossfade(false)
                     .memoryCacheKey("${faceCropUrl}_${FACE_CROP_REQUEST_WIDTH_PX}x${FACE_CROP_REQUEST_HEIGHT_PX}")
                     .diskCacheKey(faceCropUrl.substringBefore('?'))
@@ -1761,20 +1779,44 @@ private fun Modifier.boundingBoxes(boxes: List<List<Float>>): Modifier = drawWit
     }
 }
 
+private val gridEventTimeCache = android.util.LruCache<Long, Pair<String, String>>(256)
+@Volatile private var gridCachedTodayEpochDay: Long = Long.MIN_VALUE
+@Volatile private var gridCachedTodayStartMs: Long = 0L
+@Volatile private var gridCachedTodayEndMs: Long = 0L
+
 private fun formatGridEventTimeAndDate(timeSeconds: Double, isEn: Boolean): Pair<String, String> {
     if (timeSeconds <= 0) return Pair("", "")
     val timeMs = if (timeSeconds < 1e11) (timeSeconds * 1000).toLong() else timeSeconds.toLong()
+    val timeSec = timeMs / 1000L
+
+    val nowMs = System.currentTimeMillis()
+    if (nowMs < gridCachedTodayStartMs || nowMs >= gridCachedTodayEndMs) {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val epochDay = today.toEpochDay()
+        if (epochDay != gridCachedTodayEpochDay) {
+            gridEventTimeCache.evictAll()
+            gridCachedTodayEpochDay = epochDay
+        }
+        gridCachedTodayStartMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        gridCachedTodayEndMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    }
+
+    val cacheKey = (timeSec shl 1) or (if (isEn) 1L else 0L)
+    gridEventTimeCache.get(cacheKey)?.let { return it }
+
     val zone = ZoneId.systemDefault()
     val dateTime = Instant.ofEpochMilli(timeMs).atZone(zone)
-    val isToday = dateTime.toLocalDate() == LocalDate.now(zone)
-
+    val isToday = timeMs in gridCachedTodayStartMs until gridCachedTodayEndMs
     val dateLabel = if (isToday) {
         if (isEn) "Today" else "Hôm nay"
     } else {
         DayMonthYearFormatter.format(dateTime)
     }
 
-    return Pair(TimeSecondsFormatter.format(dateTime), dateLabel)
+    val result = Pair(TimeSecondsFormatter.format(dateTime), dateLabel)
+    gridEventTimeCache.put(cacheKey, result)
+    return result
 }
 
 // =====================================================================================
@@ -1806,6 +1848,7 @@ fun MobileFilterBottomSheet(
     activeModules: List<AiModuleOption>? = null,
     permissionState: UserPermissionState? = null,
     selectedAiType: String? = null,
+    allowAllEventTypes: Boolean = true,
     onDismiss: () -> Unit,
     onApply: (serviceId: Int?, timeFilter: TimeFilter, cameraUuid: String?, aiType: String?) -> Unit = { _, _, _, _ -> },
     onReset: () -> Unit
@@ -2057,7 +2100,9 @@ fun MobileFilterBottomSheet(
                             draftTimeFilter = TimeFilter.TODAY
                             draftPlaybackChannel = if (defaultPlaybackChannel == "sub") "sub" else "main"
                             draftCameraUuid = null
-                            draftAiType = null
+                            if (allowAllEventTypes) {
+                                draftAiType = null
+                            }
                             onReset()
                             onDismiss()
                         },
@@ -2162,36 +2207,40 @@ fun MobileFilterBottomSheet(
                         )
                     }
                     FilterPicker.EVENT -> {
-                        val options = remember(resolvedActiveModules, draftAiType, isEn) {
+                        val options = remember(resolvedActiveModules, draftAiType, isEn, allowAllEventTypes) {
                             buildList<Pair<String?, String>> {
                                 val addedKeys = HashSet<String>()
-                                add(null to allEventsLabel)
+                                if (allowAllEventTypes) {
+                                    add(null to allEventsLabel)
+                                }
                                 resolvedActiveModules.forEach { mod ->
                                     if (addedKeys.add(mod.sensorType.lowercase())) {
                                         add(mod.sensorType to (if (isEn) mod.labelEn else mod.labelVi))
                                     }
                                 }
-                                // Bổ sung các eventType riêng bật theo cấu hình dự án (vd. sensor-absence-tracking-camera, sensor-person-in, sensor-person-out, sensor-gesture-camera),
-                                // loại trừ các type chỉ là bài AI chứ không phải type sự kiện (vd. sensor-person-in-out)
-                                val coveredEventTypes = resolvedActiveModules.flatMap { it.eventTypes }.map { it.lowercase() }.toSet()
-                                AiTypeHelper.currentModulesConfig?.enabledSensorTypes?.forEach { rawType ->
-                                    val clean = rawType.trim()
-                                    val lower = clean.lowercase()
-                                    if (clean.isNotEmpty() &&
-                                        AiTypeHelper.isAiTypeEnabled(clean) &&
-                                        !AiTypeHelper.isNonEventTaskType(clean) &&
-                                        lower !in coveredEventTypes &&
-                                        addedKeys.add(lower)
-                                    ) {
-                                        add(clean to AiTypeHelper.getTypeName(clean, isEn))
+                                if (allowAllEventTypes) {
+                                    // Bổ sung các eventType riêng bật theo cấu hình dự án (vd. sensor-absence-tracking-camera, sensor-person-in, sensor-person-out, sensor-gesture-camera),
+                                    // loại trừ các type chỉ là bài AI chứ không phải type sự kiện (vd. sensor-person-in-out)
+                                    val coveredEventTypes = resolvedActiveModules.flatMap { it.eventTypes }.map { it.lowercase() }.toSet()
+                                    AiTypeHelper.currentModulesConfig?.enabledSensorTypes?.forEach { rawType ->
+                                        val clean = rawType.trim()
+                                        val lower = clean.lowercase()
+                                        if (clean.isNotEmpty() &&
+                                            AiTypeHelper.isAiTypeEnabled(clean) &&
+                                            !AiTypeHelper.isNonEventTaskType(clean) &&
+                                            lower !in coveredEventTypes &&
+                                            addedKeys.add(lower)
+                                        ) {
+                                            add(clean to AiTypeHelper.getTypeName(clean, isEn))
+                                        }
                                     }
-                                }
-                                val selectedExtra = draftAiType?.trim()
-                                if (!selectedExtra.isNullOrEmpty() &&
-                                    !AiTypeHelper.isNonEventTaskType(selectedExtra) &&
-                                    addedKeys.add(selectedExtra.lowercase())
-                                ) {
-                                    add(selectedExtra to AiTypeHelper.getTypeName(selectedExtra, isEn))
+                                    val selectedExtra = draftAiType?.trim()
+                                    if (!selectedExtra.isNullOrEmpty() &&
+                                        !AiTypeHelper.isNonEventTaskType(selectedExtra) &&
+                                        addedKeys.add(selectedExtra.lowercase())
+                                    ) {
+                                        add(selectedExtra to AiTypeHelper.getTypeName(selectedExtra, isEn))
+                                    }
                                 }
                             }
                         }

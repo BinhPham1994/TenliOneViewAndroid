@@ -110,14 +110,17 @@ object VideoFrameCache {
 
     fun looksLikeVideoUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
-        val clean = url.substringBefore('?').lowercase()
-        return clean.endsWith(".mp4") ||
-            clean.endsWith(".mov") ||
-            clean.endsWith(".mkv") ||
-            clean.endsWith(".webm") ||
-            clean.endsWith(".avi") ||
-            clean.endsWith(".ts") ||
-            clean.contains("/video/")
+        val qIdx = url.indexOf('?')
+        val end = if (qIdx >= 0) qIdx else url.length
+        fun endsWithIgnoreCase(suffix: String): Boolean =
+            end >= suffix.length && url.regionMatches(end - suffix.length, suffix, 0, suffix.length, ignoreCase = true)
+        return endsWithIgnoreCase(".mp4") ||
+            endsWithIgnoreCase(".mov") ||
+            endsWithIgnoreCase(".mkv") ||
+            endsWithIgnoreCase(".webm") ||
+            endsWithIgnoreCase(".avi") ||
+            endsWithIgnoreCase(".ts") ||
+            url.indexOf("/video/", ignoreCase = true).let { it in 0 until end }
     }
 }
 
@@ -161,29 +164,29 @@ fun VideoFrameImage(
             }
         }
 
-        Box(
-            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            if (imageRequest != null && !isImageError) {
-                coil.compose.AsyncImage(
-                    model = imageRequest,
-                    contentDescription = "Event Image",
-                    contentScale = contentScale,
-                    modifier = Modifier.fillMaxSize(),
-                    onError = {
-                        // Chỉ fallback sang trích xuất frame video khi URL thực sự là video hoặc chưa từng thất bại
-                        if (url != null && !VideoFrameCache.failedUrls.contains(effectiveKey) && VideoFrameCache.looksLikeVideoUrl(url)) {
-                            VideoFrameCache.knownVideoUrls.add(effectiveKey)
-                            isVideoFallback = true
-                        } else if (effectiveKey.isNotEmpty()) {
-                            if (NetworkMonitor.isNetworkAvailable()) {
-                                VideoFrameCache.failedUrls.add(effectiveKey)
-                            }
-                            isImageError = true
+        val placeholderBg = MaterialTheme.colorScheme.surfaceVariant
+        if (imageRequest != null && !isImageError) {
+            // Bỏ Box bọc ngoài trong luồng hiển thị ảnh chuẩn để giảm 1 LayoutNode trên mỗi thẻ sự kiện
+            coil.compose.AsyncImage(
+                model = imageRequest,
+                contentDescription = "Event Image",
+                contentScale = contentScale,
+                modifier = modifier.background(placeholderBg),
+                onError = {
+                    // Chỉ fallback sang trích xuất frame video khi URL thực sự là video hoặc chưa từng thất bại
+                    if (url != null && !VideoFrameCache.failedUrls.contains(effectiveKey) && VideoFrameCache.looksLikeVideoUrl(url)) {
+                        VideoFrameCache.knownVideoUrls.add(effectiveKey)
+                        isVideoFallback = true
+                    } else if (effectiveKey.isNotEmpty()) {
+                        if (NetworkMonitor.isNetworkAvailable()) {
+                            VideoFrameCache.failedUrls.add(effectiveKey)
                         }
+                        isImageError = true
                     }
-                )
-            }
+                }
+            )
+        } else {
+            Box(modifier = modifier.background(placeholderBg))
         }
     } else {
         var bitmap by remember(effectiveKey) {

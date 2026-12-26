@@ -1,6 +1,5 @@
 package com.tenli.oneview.ui.utils
 
-import android.util.LruCache
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import com.google.gson.JsonElement
@@ -10,7 +9,6 @@ import com.tenli.oneview.model.network.EventData
 import com.tenli.oneview.model.network.ModulesConfigModel
 import com.tenli.oneview.model.network.UserNotificationSettingsModel
 import com.tenli.oneview.model.network.UserPermissions
-import com.tenli.oneview.ui.theme.BrandActiveNavDark
 import com.tenli.oneview.ui.theme.ErrorRed
 import com.tenli.oneview.ui.theme.ErrorRedDeep
 import com.tenli.oneview.ui.theme.IndigoAccent
@@ -18,16 +16,17 @@ import com.tenli.oneview.ui.theme.InfoSkyDeep
 import com.tenli.oneview.ui.theme.OrangeDeep
 import com.tenli.oneview.ui.theme.PurpleAccent
 
-// Bảng màu cố định cho từng module AI (đồng bộ với AI_MODULE_COLORS trong bản PWA)
+// Bảng màu cố định cho từng module AI (đồng bộ 100% với AI_MODULE_COLORS trong tenli-oneview)
 private val AiColorFace = Color(0xFFA07E0E)
 private val AiColorUniform = Color(0xFF267BE2)
 private val AiColorCrowd = Color(0xFF3B9D0E)
 private val AiColorHelmet = Color(0xFF198D0A)
 private val AiColorParking = Color(0xFFA50F69)
 private val AiColorGarbage = Color(0xFF9E8609)
-private val AiColorIntrusion = Color(0xFF0A9C47)
-private val AiColorPersonIn = Color(0xFF0D9488)
-private val AiColorPersonOut = Color(0xFFD97706)
+private val AiColorIntrusion = Color(0xFFE03E2D)
+private val AiColorPersonInOut = Color(0xFF0D9488)
+private val AiColorPersonIn = Color(0xFF10B981)
+private val AiColorPersonOut = Color(0xFFF97316)
 private val AiColorEncroachment = Color(0xFFA78F08)
 private val AiColorConstruction = Color(0xFFB97B0F)
 private val AiColorWrongWay = Color(0xFFE11D48)
@@ -35,9 +34,14 @@ private val AiColorViolence = Color(0xFF7F10AB)
 private val AiColorSmoking = Color(0xFFBB3258)
 private val AiColorPhone = Color(0xFF2F71BC)
 private val AiColorFall = Color(0xFFAD830D)
+private val AiColorObjectTracking = Color(0xFF3B82F6)
 private val AiColorGloves = Color(0xFF940D7B)
 private val AiColorHairnet = Color(0xFF627E11)
-private val AiColorFlooding = Color(0xFF0284C7)
+private val AiColorFlooding = Color(0xFF097F9A)
+private val AiColorGesture = Color(0xFFC026D3)
+private val AiColorAbsence = Color(0xFFD97706)
+private val AiColorOrder = Color(0xFFC84B11)
+private val AiColorContainer = Color(0xFF0369A1)
 private val AiColorDefault = Color(0xFF0F81C4)
 
 @Immutable
@@ -71,170 +75,208 @@ object AiTypeHelper {
     private val REGEX_PREFIX_EN = Regex("^detected\\s+", RegexOption.IGNORE_CASE)
     private val REGEX_SLASH_AMP = Regex("[/&]")
 
-    private val hexColorCache = LruCache<String, Color>(128)
+    private val hexColorCacheLock = Any()
+    private val hexColorCache = object : LinkedHashMap<String, Color>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Color>?): Boolean = size > 128
+    }
 
     val defaultModules: List<AiModuleOption> = listOf(
         AiModuleOption(
             "FaceID",
             "logic-face",
             "Nhận diện khuôn mặt",
-            "Face recognition",
+            "Face Recognition",
             listOf("logic-face", "sensor-face-unknown-camera")
         ),
         AiModuleOption(
             "Uniform",
             "sensor-uniform-camera",
             "Nhận diện trang phục",
-            "Uniform detection",
+            "Uniform Detection",
             listOf("sensor-uniform-camera", "logic-uniform")
         ),
         AiModuleOption(
             "Crowd",
             "sensor-crowd-camera",
             "Phát hiện đông người",
-            "Crowd detection",
+            "Crowd Detection",
             listOf("sensor-crowd-camera")
         ),
         AiModuleOption(
             "LPR",
             "sensor-license-plate",
-            "Nhận diện biển số",
-            "License plate recognition",
+            "Nhận dạng biển số",
+            "License Plate Recognition",
             listOf("sensor-license-plate")
         ),
         AiModuleOption(
             "FireSmoke",
             "sensor-fire-camera",
             "Phát hiện Cháy & Khói",
-            "Fire & smoke detection",
+            "Fire & Smoke Detection",
             listOf("sensor-fire-camera", "sensor-smoke-camera", "logic-fire")
         ),
         AiModuleOption(
             "Helmet",
             "sensor-helmet-camera",
             "Không đội mũ bảo hiểm",
-            "No helmet violation",
+            "Helmet Detection",
             listOf("sensor-helmet-violation-camera", "sensor-helmet-camera")
         ),
         AiModuleOption(
             "Parking",
             "sensor-parking-camera",
-            "Phát hiện dừng đỗ xe",
-            "Illegal parking",
+            "Dừng đỗ sai quy định",
+            "Illegal Parking Detection",
             listOf("sensor-parking-camera")
         ),
         AiModuleOption(
             "Garbage",
             "sensor-littering-camera",
-            "Phát hiện xả rác",
-            "Littering detection",
+            "Phát hiện đổ rác",
+            "Garbage Detection",
             listOf("sensor-littering-camera")
         ),
         AiModuleOption(
             "Intrusion",
             "sensor-person-camera",
             "Phát hiện xâm nhập",
-            "Intrusion detection",
+            "Intrusion Detection",
             listOf("sensor-person-camera", "logic-person")
         ),
         AiModuleOption(
             "VehicleRecognition",
             "sensor-vehicle-camera",
             "Nhận diện phương tiện",
-            "Vehicle recognition",
+            "Vehicle Recognition",
             listOf("sensor-vehicle-camera")
         ),
         AiModuleOption(
             "SidewalkEncroachment",
             "sensor-encroachment-camera",
             "Lấn chiếm vỉa hè",
-            "Sidewalk encroachment",
+            "Sidewalk Encroachment",
             listOf("sensor-encroachment-camera")
         ),
         AiModuleOption(
             "ConstructionDetection",
             "sensor-construction-camera",
-            "Phát hiện thi công",
-            "Construction detection",
+            "Xây dựng trái phép",
+            "Construction Detection",
             listOf("sensor-construction-camera", "construction-sensor-camera")
         ),
         AiModuleOption(
             "WrongWayDetection",
             "sensor-crossing-tracking",
-            "Đi ngược chiều",
-            "Wrong-way driving",
+            "Phát hiện đi ngược chiều",
+            "Wrong Way Detection",
             listOf("sensor-crossing-tracking")
         ),
         AiModuleOption(
             "Violence",
             "sensor-violence",
             "Phát hiện đánh nhau",
-            "Violence detection",
+            "Violence Detection",
             listOf("sensor-violence")
         ),
         AiModuleOption(
             "Smoking",
             "sensor-smoking",
             "Phát hiện hút thuốc",
-            "Smoking detection",
+            "Smoking Detection",
             listOf("sensor-smoking", "sensor-pose-camera")
         ),
         AiModuleOption(
             "Phone",
             "sensor-phone-usage",
-            "Sử dụng điện thoại",
-            "Phone usage",
+            "Phát hiện dùng điện thoại",
+            "Phone Usage Detection",
             listOf("sensor-phone-usage", "sensor-phone-camera")
         ),
         AiModuleOption(
             "FallDetection",
             "sensor-fall-person-camera",
             "Phát hiện người ngã",
-            "Fall detection",
+            "Person Fall Detection",
             listOf("sensor-fall-person-camera", "logic-fall-person")
         ),
         AiModuleOption(
             "ObjectTracking",
             "sensor-object-tracking",
-            "Theo dõi đối tượng",
-            "Object tracking",
+            "Nhận diện đối tượng",
+            "Object Detection",
             listOf("sensor-object-tracking", "sensor-object", "object-begin", "object-end")
         ),
         AiModuleOption(
             "GlovesDetection",
             "sensor-gloves",
             "Không đeo găng tay",
-            "No gloves violation",
+            "No Gloves Detection",
             listOf("sensor-gloves")
         ),
         AiModuleOption(
             "HairnetDetection",
             "sensor-hairnet",
             "Không đội mũ bảo hộ",
-            "No hairnet violation",
+            "No Hairnet Detection",
             listOf("sensor-hairnet")
         ),
         AiModuleOption(
             "NoMaskDetection",
             "sensor-face-masked",
             "Không đeo khẩu trang",
-            "No mask violation",
+            "No Mask Detection",
             listOf("sensor-face-masked")
         ),
         AiModuleOption(
             "FloodingDetection",
-            "flooding",
+            "sensor-flood",
             "Phát hiện ngập lụt",
-            "Flooding detection",
-            listOf("flooding", "sensor-flooding-camera")
+            "Flooding Detection",
+            listOf("sensor-flood", "sensor-flooding-camera", "flooding")
+        ),
+        AiModuleOption(
+            "PersonInOut",
+            "sensor-person-in-out",
+            "Đếm người vào ra",
+            "People Counting (In/Out)",
+            listOf("sensor-person-in", "sensor-person-out")
+        ),
+        AiModuleOption(
+            "GestureRecognition",
+            "sensor-gesture-camera",
+            "Nhận diện cử chỉ",
+            "Gesture Recognition",
+            listOf("sensor-gesture-camera")
+        ),
+        AiModuleOption(
+            "AbsenceDetection",
+            "sensor-absence-tracking-camera",
+            "Phát hiện rời vị trí",
+            "Off-post Detection",
+            listOf("sensor-absence-tracking-camera")
+        ),
+        AiModuleOption(
+            "OrderRecognition",
+            "sensor-qrcode",
+            "Nhận diện đơn hàng",
+            "Order Recognition",
+            listOf("sensor-qrcode")
+        ),
+        AiModuleOption(
+            "ContainerManagement",
+            "sensor-container",
+            "Nhận diện Container",
+            "Container Recognition",
+            listOf("sensor-container")
         )
     )
 
     private val heatmapModule = AiModuleOption(
         "Heatmap",
         "sensor-heatmap-camera",
-        "Phân tích mật độ",
-        "Heatmap analysis",
+        "Phân tích mật độ người",
+        "People Density Analysis",
         listOf("sensor-heatmap-camera")
     )
 
@@ -263,17 +305,17 @@ object AiTypeHelper {
         "gloves" to "GlovesDetection",
         "hairnet" to "HairnetDetection",
         "no_mask" to "NoMaskDetection",
-        "flooding" to "FloodingDetection"
+        "flooding" to "FloodingDetection",
+        "person_in_out" to "PersonInOut",
+        "gesture" to "GestureRecognition",
+        "absence" to "AbsenceDetection",
+        "order" to "OrderRecognition",
+        "container" to "ContainerManagement"
     )
 
     private val defaultEnabledAiTypes: Set<String> = (
         defaultModules.flatMap { it.eventTypes } +
-            listOf(
-                "sensor-absence-tracking-camera",
-                "sensor-person-in-out",
-                "sensor-person-in",
-                "sensor-person-out"
-            )
+            defaultModules.map { it.sensorType }
         ).toSet()
 
     /**
@@ -392,7 +434,9 @@ object AiTypeHelper {
 
             val mergedEventTypes = LinkedHashSet<String>()
             mergedEventTypes.addAll(mod.eventTypes)
-            item?.sensorType?.trim()?.takeIf { it.isNotEmpty() }?.let { mergedEventTypes.add(it) }
+            item?.sensorType?.trim()
+                ?.takeIf { it.isNotEmpty() && !isNonEventTaskType(it, validConfig) }
+                ?.let { mergedEventTypes.add(it) }
             item?.eventTypes?.forEach { et ->
                 val clean = et.trim()
                 if (clean.isNotEmpty()) mergedEventTypes.add(clean)
@@ -443,6 +487,8 @@ object AiTypeHelper {
         } else {
             val set = HashSet<String>()
             projectModules.forEach { mod ->
+                val stLower = mod.sensorType.trim().lowercase()
+                if (stLower.isNotEmpty()) set.add(stLower)
                 mod.eventTypes.forEach { et ->
                     val lower = et.trim().lowercase()
                     if (lower.isNotEmpty()) set.add(lower)
@@ -499,6 +545,8 @@ object AiTypeHelper {
             }
             val filteredEnabledLower = HashSet<String>()
             filteredModules.forEach { mod ->
+                val stLower = mod.sensorType.trim().lowercase()
+                if (stLower.isNotEmpty()) filteredEnabledLower.add(stLower)
                 mod.eventTypes.forEach { et ->
                     val lower = et.trim().lowercase()
                     if (lower.isNotEmpty()) filteredEnabledLower.add(lower)
@@ -531,60 +579,95 @@ object AiTypeHelper {
             enabledAiTypesLower = emptySet(),
             aliasLookup = defaultAliasLookup
         )
-        hexColorCache.evictAll()
+        synchronized(hexColorCacheLock) { hexColorCache.clear() }
     }
 
     private val TYPE_NAME_EN_MAP = mapOf(
-        "logic-person" to "Intrusion detection",
-        "sensor-person-camera" to "Intrusion detection",
-        "sensor-person-in" to "Person entry detection",
-        "sensor-person-in-camera" to "Person entry detection",
-        "sensor-person-out" to "Person exit detection",
-        "sensor-person-out-camera" to "Person exit detection",
-        "sensor-absence-tracking-camera" to "Absence detection",
-        "sensor-person-entry-exit-camera" to "People entry & exit counting",
-        "sensor-person-dwell-camera" to "Dwell time detection",
-        "sensor-gesture-camera" to "Gesture recognition",
-        "sensor-heatmap-camera" to "Heatmap analysis",
-        "logic-fire" to "Fire & smoke detection",
-        "sensor-fire-camera" to "Fire & smoke detection",
-        "sensor-smoke-camera" to "Smoke detection",
-        "logic-fall-person" to "Fall detection",
-        "sensor-fall-person-camera" to "Fall detection",
-        "logic-face" to "Face recognition",
-        "sensor-face-unknown-camera" to "Stranger detection",
-        "sensor-license-plate" to "License plate recognition",
-        "logic-uniform" to "Uniform detection",
-        "sensor-uniform-camera" to "Uniform detection",
-        "sensor-crowd-camera" to "Crowd detection",
-        "sensor-violence" to "Violence detection",
-        "sensor-smoking" to "Smoking detection",
-        "sensor-pose-camera" to "Smoking detection",
-        "sensor-phone-usage" to "Phone usage",
-        "sensor-phone-camera" to "Phone usage",
-        "sensor-vehicle-camera" to "Vehicle recognition",
-        "sensor-helmet-camera" to "No helmet violation",
-        "sensor-helmet-violation-camera" to "No helmet violation",
-        "sensor-parking-camera" to "Illegal parking",
-        "sensor-encroachment-camera" to "Sidewalk encroachment",
-        "sensor-littering-camera" to "Littering detection",
-        "sensor-construction-camera" to "Construction detection",
-        "construction-sensor-camera" to "Construction detection",
-        "sensor-crossing-tracking" to "Wrong-way driving",
-        "sensor-gloves" to "No gloves violation",
-        "sensor-hairnet" to "No safety cap",
-        "sensor-face-masked" to "No mask violation",
-        "flooding" to "Flooding detection",
-        "sensor-flooding-camera" to "Flooding detection"
+        "logic-person" to "Intrusion Detection",
+        "sensor-person-camera" to "Intrusion Detection",
+        "sensor-person-in-out" to "People Counting (In/Out)",
+        "sensor-person-in-out-camera" to "People Counting (In/Out)",
+        "sensor-person-in" to "Person In",
+        "sensor-person-in-camera" to "Person In",
+        "sensor-person-out" to "Person Out",
+        "sensor-person-out-camera" to "Person Out",
+        "logic-fish-out" to "Koi Fish Jump Out Detection",
+        "sensor-fish-out-camera" to "Koi Fish Jump Out Detection",
+        "logic-person-pond" to "Person Fall into Koi Pond Detection",
+        "sensor-person-pond-camera" to "Person Fall into Koi Pond Detection",
+        "sensor-person-pond-camera-v2" to "Person Fall into Koi Pond Detection",
+        "logic-power" to "Power Outage Detection",
+        "sensor-absence-tracking-camera" to "Off-post Detection",
+        "sensor-absence-tracking" to "Off-post Detection",
+        "sensor-absence" to "Off-post Detection",
+        "logic-absence" to "Off-post Detection",
+        "sensor-person-entry-exit-camera" to "People Counting",
+        "sensor-person-dwell-camera" to "Person Dwell Detection",
+        "sensor-gesture-camera" to "Gesture Recognition",
+        "sensor-gesture" to "Gesture Recognition",
+        "logic-gesture" to "Gesture Recognition",
+        "sensor-heatmap-camera" to "People Density Analysis",
+        "logic-fire" to "Fire & Smoke Detection",
+        "sensor-fire-camera" to "Fire & Smoke Detection",
+        "sensor-smoke-camera" to "Fire & Smoke Detection",
+        "logic-fall-person" to "Person Fall Detection",
+        "sensor-fall-person-camera" to "Person Fall Detection",
+        "logic-face" to "Face Recognition",
+        "sensor-face-unknown-camera" to "Stranger Recognition",
+        "sensor-license-plate" to "License Plate Recognition",
+        "logic-uniform" to "Uniform Detection",
+        "sensor-uniform-camera" to "Uniform Detection",
+        "sensor-object" to "Object Detection",
+        "object-begin" to "Object Detection",
+        "object-end" to "Object Detection",
+        "sensor-object-tracking" to "Object Detection",
+        "sensor-crowd-camera" to "Crowd Detection",
+        "sensor-violence" to "Violence Detection",
+        "sensor-smoking" to "Smoking Detection",
+        "sensor-pose-camera" to "Smoking Detection",
+        "sensor-phone-usage" to "Phone Usage Detection",
+        "sensor-phone-camera" to "Phone Usage Detection",
+        "sensor-vehicle-camera" to "Vehicle Recognition",
+        "sensor-helmet-camera" to "Helmet Detection",
+        "sensor-helmet-violation-camera" to "Helmet Detection",
+        "sensor-parking-camera" to "Illegal Parking Detection",
+        "sensor-animal-camera" to "Animal Detection",
+        "sensor-weapon-camera" to "Weapon Detection",
+        "sensor-encroachment-camera" to "Sidewalk Encroachment",
+        "sensor-littering-camera" to "Garbage Detection",
+        "sensor-construction-camera" to "Construction Detection",
+        "construction-sensor-camera" to "Construction Detection",
+        "sensor-crossing-tracking" to "Wrong Way Detection",
+        "sensor-gloves" to "No Gloves Detection",
+        "sensor-hairnet" to "No Hairnet Detection",
+        "sensor-face-masked" to "No Mask Detection",
+        "sensor-flood" to "Flooding Detection",
+        "logic-flood" to "Flooding Detection",
+        "flooding" to "Flooding Detection",
+        "flood" to "Flooding Detection",
+        "sensor-flooding" to "Flooding Detection",
+        "logic-flooding" to "Flooding Detection",
+        "sensor-flooding-camera" to "Flooding Detection",
+        "sensor-qrcode" to "Order Recognition",
+        "sensor-qrcode-camera" to "Order Recognition",
+        "sensor-order" to "Order Recognition",
+        "sensor-order-camera" to "Order Recognition",
+        "logic-qrcode" to "Order Recognition",
+        "logic-order" to "Order Recognition",
+        "sensor-container" to "Container Recognition",
+        "sensor-container-camera" to "Container Recognition",
+        "logic-container" to "Container Recognition"
     )
 
     private val TYPE_NAME_VI_MAP = mapOf(
         "logic-person" to "Phát hiện xâm nhập",
         "sensor-person-camera" to "Phát hiện xâm nhập",
-        "sensor-person-in" to "Phát hiện người vào",
-        "sensor-person-in-camera" to "Phát hiện người vào",
-        "sensor-person-out" to "Phát hiện người ra",
-        "sensor-person-out-camera" to "Phát hiện người ra",
+        "sensor-person-in-out" to "Đếm người vào ra",
+        "sensor-person-in-out-camera" to "Đếm người vào ra",
+        "sensor-person-in" to "Người vào",
+        "sensor-person-in-camera" to "Người vào",
+        "sensor-person-out" to "Người ra",
+        "sensor-person-out-camera" to "Người ra",
         "logic-fish-out" to "Phát hiện cá koi nhảy lên bờ",
         "sensor-fish-out-camera" to "Phát hiện cá koi nhảy lên bờ",
         "logic-person-pond" to "Phát hiện người ngã xuống Hồ Koi",
@@ -592,46 +675,65 @@ object AiTypeHelper {
         "sensor-person-pond-camera-v2" to "Phát hiện người ngã xuống Hồ Koi",
         "logic-fire" to "Phát hiện Cháy & Khói",
         "sensor-fire-camera" to "Phát hiện Cháy & Khói",
-        "sensor-smoke-camera" to "Phát hiện Khói",
-        "logic-fall-person" to "Phát hiện người ngã bất thường",
-        "sensor-fall-person-camera" to "Phát hiện người ngã bất thường",
+        "sensor-smoke-camera" to "Phát hiện Cháy & Khói",
+        "logic-fall-person" to "Phát hiện người ngã",
+        "sensor-fall-person-camera" to "Phát hiện người ngã",
         "logic-power" to "Phát hiện mất điện",
         "sensor-person-entry-exit-camera" to "Đếm người vào ra",
         "sensor-person-dwell-camera" to "Phát hiện người ở lâu",
         "logic-face" to "Nhận diện khuôn mặt",
-        "sensor-license-plate" to "Nhận diện biển số",
-        "sensor-face-unknown-camera" to "Người lạ",
+        "sensor-license-plate" to "Nhận dạng biển số",
+        "sensor-face-unknown-camera" to "Nhận diện người lạ",
         "logic-uniform" to "Nhận diện trang phục",
         "sensor-object" to "Nhận diện đối tượng",
         "object-begin" to "Nhận diện đối tượng",
         "object-end" to "Nhận diện đối tượng",
-        "sensor-object-tracking" to "Theo dõi đối tượng",
+        "sensor-object-tracking" to "Nhận diện đối tượng",
         "sensor-gesture-camera" to "Nhận diện cử chỉ",
-        "sensor-heatmap-camera" to "Phân tích mật độ",
+        "sensor-gesture" to "Nhận diện cử chỉ",
+        "logic-gesture" to "Nhận diện cử chỉ",
+        "sensor-heatmap-camera" to "Phân tích mật độ người",
         "sensor-crowd-camera" to "Phát hiện đông người",
         "sensor-uniform-camera" to "Nhận diện trang phục",
         "sensor-violence" to "Phát hiện đánh nhau",
         "sensor-pose-camera" to "Phát hiện hút thuốc",
         "sensor-smoking" to "Phát hiện hút thuốc",
-        "sensor-phone-camera" to "Sử dụng điện thoại",
-        "sensor-phone-usage" to "Sử dụng điện thoại",
+        "sensor-phone-camera" to "Phát hiện dùng điện thoại",
+        "sensor-phone-usage" to "Phát hiện dùng điện thoại",
         "sensor-vehicle-camera" to "Nhận diện phương tiện",
         "sensor-helmet-camera" to "Không đội mũ bảo hiểm",
         "sensor-helmet-violation-camera" to "Không đội mũ bảo hiểm",
-        "sensor-parking-camera" to "Phát hiện dừng đỗ xe",
+        "sensor-parking-camera" to "Dừng đỗ sai quy định",
         "sensor-animal-camera" to "Phát hiện động vật",
         "sensor-weapon-camera" to "Phát hiện vũ khí",
         "sensor-absence-tracking-camera" to "Phát hiện rời vị trí",
+        "sensor-absence-tracking" to "Phát hiện rời vị trí",
+        "sensor-absence" to "Phát hiện rời vị trí",
+        "logic-absence" to "Phát hiện rời vị trí",
         "sensor-encroachment-camera" to "Lấn chiếm vỉa hè",
-        "sensor-littering-camera" to "Phát hiện xả rác",
-        "sensor-construction-camera" to "Phát hiện thi công",
-        "construction-sensor-camera" to "Phát hiện thi công",
-        "sensor-crossing-tracking" to "Đi ngược chiều",
+        "sensor-littering-camera" to "Phát hiện đổ rác",
+        "sensor-construction-camera" to "Xây dựng trái phép",
+        "construction-sensor-camera" to "Xây dựng trái phép",
+        "sensor-crossing-tracking" to "Phát hiện đi ngược chiều",
         "sensor-gloves" to "Không đeo găng tay",
         "sensor-hairnet" to "Không đội mũ bảo hộ",
         "sensor-face-masked" to "Không đeo khẩu trang",
+        "sensor-flood" to "Phát hiện ngập lụt",
+        "logic-flood" to "Phát hiện ngập lụt",
         "flooding" to "Phát hiện ngập lụt",
-        "sensor-flooding-camera" to "Phát hiện ngập lụt"
+        "flood" to "Phát hiện ngập lụt",
+        "sensor-flooding" to "Phát hiện ngập lụt",
+        "logic-flooding" to "Phát hiện ngập lụt",
+        "sensor-flooding-camera" to "Phát hiện ngập lụt",
+        "sensor-qrcode" to "Nhận diện đơn hàng",
+        "sensor-qrcode-camera" to "Nhận diện đơn hàng",
+        "sensor-order" to "Nhận diện đơn hàng",
+        "sensor-order-camera" to "Nhận diện đơn hàng",
+        "logic-qrcode" to "Nhận diện đơn hàng",
+        "logic-order" to "Nhận diện đơn hàng",
+        "sensor-container" to "Nhận diện Container",
+        "sensor-container-camera" to "Nhận diện Container",
+        "logic-container" to "Nhận diện Container"
     )
 
     fun isAiTypeEnabled(type: String?): Boolean {
@@ -702,19 +804,233 @@ object AiTypeHelper {
 
     fun isFaceEvent(event: EventData): Boolean {
         val t = event.type.lowercase()
+        if (t.contains("uniform") || t.contains("clothing")) return false
+        if (t.contains("face-masked") || t.contains("no-mask") || t.contains("no_mask")) return false
         val d = event.data
-        return !t.contains("uniform") && !t.contains("clothing") && (
-            t.contains("face") ||
-                t.contains("attendance") ||
-                t.contains("stranger") ||
-                d?.face != null ||
-                !d?.profileUUID.isNullOrEmpty() ||
-                !d?.profileUUIDUpper.isNullOrEmpty() ||
-                d?.profileId != null ||
-                !d?.faceCrop.isNullOrEmpty() ||
-                !d?.faceCropImageSnake.isNullOrEmpty() ||
-                !d?.faceCropImage.isNullOrEmpty()
-            )
+        return t.contains("face") ||
+            t.contains("attendance") ||
+            t.contains("stranger") ||
+            d?.face != null ||
+            !d?.profileUUID.isNullOrEmpty() ||
+            !d?.profileUUIDUpper.isNullOrEmpty() ||
+            d?.profileId != null ||
+            !d?.faceCrop.isNullOrEmpty() ||
+            !d?.faceCropImageSnake.isNullOrEmpty() ||
+            !d?.faceCropImage.isNullOrEmpty()
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Nhận diện đơn hàng (QR Order — sensor-qrcode) & Nhận diện Container (sensor-container)
+    // Đồng bộ logic trích xuất với `qrOrderEvent.ts` và `containerEvent.ts` trong tenli-oneview
+    // ---------------------------------------------------------------------------------
+
+    private fun extractStringField(obj: JsonObject?, vararg keys: String): String? {
+        if (obj == null) return null
+        for (key in keys) {
+            val el = obj.get(key) ?: continue
+            if (el.isJsonPrimitive) {
+                val prim = el.asJsonPrimitive
+                val str = when {
+                    prim.isString -> prim.asString.trim()
+                    prim.isNumber -> prim.asString.trim()
+                    else -> ""
+                }
+                if (str.isNotEmpty()) return str
+            }
+        }
+        return null
+    }
+
+    private fun extractBoxField(obj: JsonObject?, vararg keys: String): List<Float>? {
+        if (obj == null) return null
+        for (key in keys) {
+            val el = obj.get(key) ?: continue
+            if (el.isJsonArray) {
+                val arr = el.asJsonArray
+                if (arr.size() >= 4) {
+                    val nums = ArrayList<Float>(4)
+                    var valid = true
+                    for (i in 0 until 4) {
+                        val item = arr[i]
+                        if (item != null && item.isJsonPrimitive) {
+                            val v = runCatching { item.asFloat }.getOrNull()
+                            if (v != null && v.isFinite()) {
+                                nums.add(v)
+                            } else {
+                                valid = false
+                                break
+                            }
+                        } else {
+                            valid = false
+                            break
+                        }
+                    }
+                    if (valid && nums.size == 4) return nums
+                }
+            }
+        }
+        return null
+    }
+
+    private fun collectCodesFromJsonElement(el: JsonElement?, out: MutableList<String>) {
+        if (el == null || el.isJsonNull) return
+        fun push(raw: String?) {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isNotEmpty() && trimmed !in out) {
+                out.add(trimmed)
+            }
+        }
+        when {
+            el.isJsonPrimitive -> {
+                val prim = el.asJsonPrimitive
+                if (prim.isString || prim.isNumber) push(prim.asString)
+            }
+            el.isJsonObject -> {
+                val obj = el.asJsonObject
+                push(extractStringField(obj, "code"))
+                val list = obj.get("codes")?.takeIf { it.isJsonArray }?.asJsonArray
+                if (list != null) {
+                    for (item in list) {
+                        when {
+                            item == null || item.isJsonNull -> Unit
+                            item.isJsonPrimitive -> {
+                                val prim = item.asJsonPrimitive
+                                if (prim.isString || prim.isNumber) push(prim.asString)
+                            }
+                            item.isJsonObject -> {
+                                push(extractStringField(item.asJsonObject, "code", "text", "value", "data"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun isQrOrderEvent(event: EventData): Boolean {
+        val d = event.data
+        val typeStr = listOf(event.type, d?.type, d?.monitorType)
+            .firstOrNull { !it.isNullOrBlank() }
+            ?.lowercase()
+            .orEmpty()
+        return typeStr.contains("qrcode") ||
+            typeStr.contains("qr-code") ||
+            typeStr.contains("sensor-order") ||
+            typeStr.contains("logic-order") ||
+            (d?.qrcode != null && !d.qrcode.isJsonNull) ||
+            (d?.qrCode != null && !d.qrCode.isJsonNull)
+    }
+
+    fun extractQrCodes(event: EventData): List<String> {
+        val d = event.data ?: return emptyList()
+        val result = ArrayList<String>(4)
+        fun push(raw: String?) {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isNotEmpty() && trimmed !in result) result.add(trimmed)
+        }
+        collectCodesFromJsonElement(d.qrcode ?: d.qrCode, result)
+        push(d.orderCode)
+        push(d.orderCodeSnake)
+        if (isQrOrderEvent(event)) {
+            push(d.code)
+        }
+        return result
+    }
+
+    fun extractPrimaryQrCode(event: EventData): String = extractQrCodes(event).firstOrNull().orEmpty()
+
+    fun formatQrOrderBadgeLabel(event: EventData, isEn: Boolean = false): String {
+        val codes = extractQrCodes(event)
+        if (codes.isEmpty()) return if (isEn) "Order Recognition" else "Nhận diện đơn hàng"
+        if (codes.size == 1) return codes[0]
+        return "${codes[0]} (+${codes.size - 1})"
+    }
+
+    fun extractQrDeblurCropImage(event: EventData): String? {
+        val qrObj = (event.data?.qrcode ?: event.data?.qrCode)
+            ?.takeIf { it.isJsonObject }?.asJsonObject
+        return extractStringField(qrObj, "deblurCropImage", "deblur_crop_image")
+    }
+
+    fun extractQrCropImage(event: EventData): String? {
+        val qrObj = (event.data?.qrcode ?: event.data?.qrCode)
+            ?.takeIf { it.isJsonObject }?.asJsonObject
+        return extractStringField(qrObj, "cropImage", "crop_image")
+    }
+
+    fun extractQrFullImage(event: EventData): String? {
+        val qrObj = (event.data?.qrcode ?: event.data?.qrCode)
+            ?.takeIf { it.isJsonObject }?.asJsonObject
+        return extractStringField(qrObj, "image", "fullImage", "full_image")
+    }
+
+    fun extractQrCropBox(event: EventData): List<Float>? {
+        val qrObj = (event.data?.qrcode ?: event.data?.qrCode)
+            ?.takeIf { it.isJsonObject }?.asJsonObject
+        return extractBoxField(qrObj, "cropBox", "crop_box", "box", "bbox")
+    }
+
+    fun isContainerEvent(event: EventData): Boolean {
+        val d = event.data
+        val typeStr = listOf(event.type, d?.type, d?.monitorType)
+            .firstOrNull { !it.isNullOrBlank() }
+            ?.lowercase()
+            .orEmpty()
+        return typeStr.contains("container") ||
+            (d?.container != null && d.container.isJsonObject)
+    }
+
+    fun extractContainerCodes(event: EventData): List<String> {
+        val d = event.data ?: return emptyList()
+        val result = ArrayList<String>(4)
+        fun push(raw: String?) {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isNotEmpty() && trimmed !in result) result.add(trimmed)
+        }
+        collectCodesFromJsonElement(d.container, result)
+        push(d.containerCode)
+        push(d.containerCodeSnake)
+        if (isContainerEvent(event)) {
+            push(d.code)
+        }
+        return result
+    }
+
+    fun extractPrimaryContainerCode(event: EventData): String =
+        extractContainerCodes(event).firstOrNull().orEmpty()
+
+    fun extractContainerIsoCode(event: EventData): String {
+        val d = event.data ?: return ""
+        val containerObj = d.container?.takeIf { it.isJsonObject }?.asJsonObject
+        return extractStringField(containerObj, "isoCode", "iso_code")
+            ?: d.isoCode?.trim()?.takeIf { it.isNotEmpty() }
+            ?: d.isoCodeSnake?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ""
+    }
+
+    fun formatContainerBadgeLabel(event: EventData, isEn: Boolean = false): String {
+        val codes = extractContainerCodes(event)
+        val isoCode = extractContainerIsoCode(event)
+        if (codes.isEmpty()) {
+            return isoCode.ifEmpty { if (isEn) "Container Recognition" else "Nhận diện Container" }
+        }
+        val primary = if (codes.size == 1) codes[0] else "${codes[0]} (+${codes.size - 1})"
+        return if (isoCode.isNotEmpty()) "$primary · $isoCode" else primary
+    }
+
+    fun extractContainerCropImage(event: EventData): String? {
+        val containerObj = event.data?.container?.takeIf { it.isJsonObject }?.asJsonObject
+        return extractStringField(containerObj, "cropImage", "crop_image")
+    }
+
+    fun extractContainerFullImage(event: EventData): String? {
+        val containerObj = event.data?.container?.takeIf { it.isJsonObject }?.asJsonObject
+        return extractStringField(containerObj, "image", "fullImage", "full_image")
+    }
+
+    fun extractContainerCropBox(event: EventData): List<Float>? {
+        val containerObj = event.data?.container?.takeIf { it.isJsonObject }?.asJsonObject
+        return extractBoxField(containerObj, "cropBox", "crop_box", "box", "bbox")
     }
 
     fun isStranger(event: EventData): Boolean {
@@ -763,24 +1079,164 @@ object AiTypeHelper {
     }
 
     /**
-     * Trả về nhãn đối tượng / bài AI đồng bộ 100% giữa chế độ List (`sentenceParts.subject`) và chế độ Grid.
+     * Trả về tên chính thức 100% của bài AI khớp `tenli-oneview` (`aiData.ts -> getTypeName` + `modules.ts`),
+     * không rút gọn thành "Xâm nhập", "Tụ tập đám đông", "Xả rác bừa bãi", "Rời vị trí"...
      */
-    fun getEventBadgeLabel(event: EventData, isEn: Boolean = false): String =
-        getEventSentenceParts(event, "", isEn).subject
+    fun resolveCanonicalEventTypeName(event: EventData, isEn: Boolean = false): String {
+        val rawType = event.type.trim()
+
+        if (rawType.isNotEmpty()) {
+            val directName = getTypeName(rawType, isEn)
+            if (directName.isNotBlank() && directName != rawType) {
+                return directName
+            }
+
+            val mod = findModuleByEventType(rawType)
+            if (mod != null) {
+                val modName = getTypeName(mod.sensorType, isEn)
+                if (modName.isNotBlank() && modName != mod.sensorType) {
+                    return modName
+                }
+                return if (isEn) mod.labelEn else mod.labelVi
+            }
+        }
+
+        val tStr = rawType.lowercase()
+        return when {
+            tStr.contains("no_mask") || tStr.contains("no-mask") || tStr.contains("masked") ->
+                getTypeName("sensor-face-masked", isEn)
+            isFaceEvent(event) ->
+                getTypeName("logic-face", isEn)
+            isQrOrderEvent(event) ->
+                getTypeName("sensor-qrcode", isEn)
+            isContainerEvent(event) ->
+                getTypeName("sensor-container", isEn)
+            tStr.contains("lpr") || tStr.contains("plate") || tStr.contains("license") || event.data?.plate != null ->
+                getTypeName("sensor-license-plate", isEn)
+            tStr.contains("fire") || tStr.contains("smoke") ->
+                getTypeName("sensor-fire-camera", isEn)
+            tStr.contains("crowd") ->
+                getTypeName("sensor-crowd-camera", isEn)
+            tStr.contains("uniform") || tStr.contains("clothing") ->
+                getTypeName("sensor-uniform-camera", isEn)
+            tStr.contains("vehicle") || tStr.contains("object-end") ->
+                getTypeName("sensor-vehicle-camera", isEn)
+            tStr.contains("helmet") ->
+                getTypeName("sensor-helmet-camera", isEn)
+            tStr.contains("parking") ->
+                getTypeName("sensor-parking-camera", isEn)
+            tStr.contains("wrong_way") || tStr.contains("wrong-way") || tStr.contains("crossing") ->
+                getTypeName("sensor-crossing-tracking", isEn)
+            tStr.contains("fall") ->
+                getTypeName("sensor-fall-person-camera", isEn)
+            tStr.contains("person-in-out") || tStr.contains("person_in_out") ->
+                getTypeName("sensor-person-in-out", isEn)
+            tStr.contains("person-in") ->
+                getTypeName("sensor-person-in", isEn)
+            tStr.contains("person-out") ->
+                getTypeName("sensor-person-out", isEn)
+            tStr.contains("absence") ->
+                getTypeName("sensor-absence-tracking-camera", isEn)
+            tStr.contains("gesture") ->
+                getTypeName("sensor-gesture-camera", isEn)
+            tStr.contains("flood") ->
+                getTypeName("sensor-flood", isEn)
+            tStr.contains("person") || tStr.contains("intrusion") ->
+                getTypeName("sensor-person-camera", isEn)
+            tStr.contains("sidewalk") || tStr.contains("encroach") ->
+                getTypeName("sensor-encroachment-camera", isEn)
+            tStr.contains("garbage") || tStr.contains("litter") ->
+                getTypeName("sensor-littering-camera", isEn)
+            tStr.contains("smoking") || tStr.contains("pose") ->
+                getTypeName("sensor-smoking", isEn)
+            tStr.contains("phone") ->
+                getTypeName("sensor-phone-usage", isEn)
+            tStr.contains("violence") || tStr.contains("fight") ->
+                getTypeName("sensor-violence", isEn)
+            tStr.contains("glove") ->
+                getTypeName("sensor-gloves", isEn)
+            tStr.contains("hairnet") ->
+                getTypeName("sensor-hairnet", isEn)
+            tStr.contains("construct") ->
+                getTypeName("sensor-construction-camera", isEn)
+            tStr.contains("heatmap") ->
+                getTypeName("sensor-heatmap-camera", isEn)
+            tStr.contains("object") ->
+                getTypeName("sensor-object-tracking", isEn)
+            rawType.isNotEmpty() -> rawType
+            else -> if (isEn) "AI Event" else "Sự kiện AI"
+        }
+    }
+
+    /**
+     * Trả về nhãn đối tượng / bài AI khớp 100% với `useAiHelpers.ts -> getEventLabel()` của `tenli-oneview`
+     * và đồng bộ giữa chế độ Grid (Trang chủ / Sự kiện), List (`sentenceParts.subject`) và màn Cuộc gọi cảnh báo.
+     */
+    fun getEventBadgeLabel(event: EventData, isEn: Boolean = false): String {
+        val rawType = event.type.lowercase()
+        val data = event.data
+
+        if (isFaceEvent(event)) {
+            if (isStranger(event)) return if (isEn) "Stranger" else "Người lạ"
+            val personName = extractFacePersonName(event, isEn)
+            if (personName.isNotEmpty()) return personName
+            return getTypeName("logic-face", isEn)
+        }
+
+        val plate = data?.plate?.plate ?: data?.plate?.number ?: data?.vehicle?.plate ?: event.plate
+        if (!plate.isNullOrBlank()) {
+            return plate.trim()
+        }
+
+        if (isQrOrderEvent(event)) {
+            return formatQrOrderBadgeLabel(event, isEn)
+        }
+
+        if (isContainerEvent(event)) {
+            return formatContainerBadgeLabel(event, isEn)
+        }
+
+        if (rawType.contains("uniform") || rawType.contains("clothing")) {
+            return if (data != null || event.isViolation != null) {
+                extractUniformLabel(event, isEn)
+            } else {
+                getTypeName("sensor-uniform-camera", isEn)
+            }
+        }
+
+        if (rawType.contains("heatmap")) {
+            val countVal = data?.count
+                ?: data?.peopleCount
+                ?: data?.crowdCount
+                ?: data?.boxes?.takeIf { it.isNotEmpty() }?.size
+            if (countVal != null) {
+                return if (isEn) "Density: $countVal people" else "Mật độ: $countVal người"
+            }
+            return getTypeName("sensor-heatmap-camera", isEn)
+        }
+
+        return resolveCanonicalEventTypeName(event, isEn)
+    }
 
     fun getEventName(event: EventData): String = getEventBadgeLabel(event, isEn = false)
 
     fun getTypeName(type: String?, isEn: Boolean = false): String {
         if (type == null) return if (isEn) "Unknown event" else "Sự kiện không xác định"
         val map = if (isEn) TYPE_NAME_EN_MAP else TYPE_NAME_VI_MAP
-        return map[type] ?: map[type.lowercase()] ?: type
+        map[type]?.let { return it }
+        map[type.lowercase()]?.let { return it }
+        val mod = findModuleByKey(type) ?: findModuleByEventType(type)
+        if (mod != null) {
+            return if (isEn) mod.labelEn else mod.labelVi
+        }
+        return type
     }
 
     fun parseHexColor(colorStr: String?): Color? {
         if (colorStr.isNullOrBlank()) return null
         val clean = colorStr.trim().removePrefix("#")
         if (clean.length != 6 && clean.length != 8) return null
-        hexColorCache.get(clean)?.let { return it }
+        synchronized(hexColorCacheLock) { hexColorCache[clean] }?.let { return it }
         return try {
             val parsed = when (clean.length) {
                 6 -> Color(("FF$clean").toLong(16))
@@ -791,7 +1247,7 @@ object AiTypeHelper {
                 }
                 else -> return null
             }
-            hexColorCache.put(clean, parsed)
+            synchronized(hexColorCacheLock) { hexColorCache[clean] = parsed }
             parsed
         } catch (_: Exception) {
             null
@@ -823,7 +1279,7 @@ object AiTypeHelper {
     }
 
     fun getAiColor(type: String?): Color {
-        val t = type?.lowercase() ?: return AiColorDefault
+        val t = type?.lowercase()?.trim() ?: return AiColorDefault
 
         return when {
             t.contains("face-unknown") || t.contains("stranger") -> ErrorRedDeep
@@ -837,10 +1293,14 @@ object AiTypeHelper {
             t.contains("helmet") -> AiColorHelmet
             t.contains("parking") -> AiColorParking
             t.contains("garbage") || t.contains("dumping") || t.contains("litter") -> AiColorGarbage
+            t.contains("person-in-out") || t.contains("person_in_out") -> AiColorPersonInOut
             t.contains("person-in") -> AiColorPersonIn
             t.contains("person-out") -> AiColorPersonOut
             t.contains("fall") -> AiColorFall
-            t.contains("absence") -> BrandActiveNavDark
+            t.contains("absence") -> AiColorAbsence
+            t.contains("gesture") -> AiColorGesture
+            t.contains("qrcode") || t.contains("qr-code") || t == "order" || t.contains("sensor-order") || t.contains("logic-order") -> AiColorOrder
+            t.contains("container") -> AiColorContainer
             t.contains("person") || t.contains("intrusion") -> AiColorIntrusion
             t.contains("vehicle") -> InfoSkyDeep
             t.contains("sidewalk") || t.contains("encroach") -> AiColorEncroachment
@@ -852,13 +1312,15 @@ object AiTypeHelper {
             t.contains("glove") -> AiColorGloves
             t.contains("hairnet") -> AiColorHairnet
             t.contains("flood") -> AiColorFlooding
-            t.contains("object") || t.contains("tracking") -> BrandActiveNavDark
+            t.contains("object") || t.contains("tracking") -> AiColorObjectTracking
             else -> AiColorDefault
         }
     }
 
     /**
-     * Cloned from MobileEventCard.vue eventSentenceParts
+     * Xây dựng các phần hiển thị câu mô tả sự kiện trên thẻ List (`EventListCard`).
+     * `subject` luôn đồng bộ 100% với `getEventBadgeLabel` (dùng đúng tên bài AI chuẩn của `tenli-oneview`
+     * hoặc định danh đối tượng cụ thể như tên người, biển số, mã đơn hàng, mã container).
      */
     fun getEventSentenceParts(
         event: EventData,
@@ -868,9 +1330,26 @@ object AiTypeHelper {
         val rawType = event.type.lowercase()
         val data = event.data
         val badgeColor = getAiColor(event)
+        val subject = getEventBadgeLabel(event, isEn)
+
+        fun isSelfContainedTaskTitle(label: String): Boolean {
+            val lower = label.trim().lowercase()
+            return if (isEn) {
+                lower.contains("detection") ||
+                    lower.contains("recognition") ||
+                    lower.contains("analysis") ||
+                    lower.contains("counting")
+            } else {
+                lower.startsWith("phát hiện ") ||
+                    lower.startsWith("nhận diện ") ||
+                    lower.startsWith("nhận dạng ") ||
+                    lower.startsWith("phân tích ") ||
+                    lower.startsWith("đếm ")
+            }
+        }
 
         fun formatPrefix(p: String): String {
-            if (p.isBlank()) return if (isEn) "Detected event" else "Phát hiện sự kiện"
+            if (p.isBlank()) return ""
             val trimmed = p.trim()
             val lower = trimmed.lowercase()
             return if (isEn) {
@@ -882,7 +1361,19 @@ object AiTypeHelper {
             }
         }
 
-        fun createPart(prefix: String, subject: String, color: Color = badgeColor): EventSentenceParts {
+        fun createPart(
+            prefix: String,
+            isEntitySubject: Boolean = false,
+            color: Color = badgeColor
+        ): EventSentenceParts {
+            if (prefix.isBlank() || (!isEntitySubject && isSelfContainedTaskTitle(subject))) {
+                return EventSentenceParts(
+                    prefix = "",
+                    subject = subject,
+                    color = color,
+                    cameraName = cameraName
+                )
+            }
             val cleanP = prefix.trim().lowercase()
                 .replace(REGEX_PREFIX_VI, "")
                 .replace(REGEX_PREFIX_EN, "")
@@ -913,214 +1404,85 @@ object AiTypeHelper {
         }
 
         if (isFaceEvent(event)) {
-            if (isStranger(event)) {
-                return createPart(
-                    if (isEn) "Face" else "Khuôn mặt",
-                    if (isEn) "Stranger" else "Người lạ",
-                    badgeColor
-                )
+            val hasEntity = isStranger(event) || extractFacePersonName(event, isEn).isNotEmpty()
+            return createPart(
+                prefix = if (hasEntity) (if (isEn) "Face" else "Khuôn mặt") else "",
+                isEntitySubject = hasEntity
+            )
+        }
+
+        val plate = data?.plate?.plate ?: data?.plate?.number ?: data?.vehicle?.plate ?: event.plate
+        if (!plate.isNullOrBlank()) {
+            val platePrefix = if (rawType.contains("vehicle") && !rawType.contains("lpr") && !rawType.contains("plate")) {
+                if (isEn) "Vehicle" else "Phương tiện"
+            } else {
+                if (isEn) "License plate" else "Biển số xe"
             }
-            val personName = extractFacePersonName(event, isEn)
-            if (personName.isNotEmpty()) {
-                return createPart(
-                    if (isEn) "Face" else "Khuôn mặt",
-                    personName,
-                    badgeColor
-                )
-            }
+            return createPart(prefix = platePrefix, isEntitySubject = true)
+        }
+
+        if (isQrOrderEvent(event)) {
+            val hasCode = extractPrimaryQrCode(event).isNotEmpty()
             return createPart(
-                if (isEn) "Face" else "Khuôn mặt",
-                if (isEn) "Face detection" else "Khuôn mặt",
-                badgeColor
+                prefix = if (hasCode) (if (isEn) "Order" else "Đơn hàng") else "",
+                isEntitySubject = hasCode
             )
         }
 
-        if (rawType.contains("parking")) {
+        if (isContainerEvent(event)) {
+            val hasCode = extractPrimaryContainerCode(event).isNotEmpty() ||
+                extractContainerIsoCode(event).isNotEmpty()
             return createPart(
-                if (isEn) "Violation" else "Vi phạm",
-                if (isEn) "Illegal parking" else "Dừng đỗ sai quy định"
-            )
-        }
-
-        if (rawType.contains("lpr") || rawType.contains("plate") || rawType.contains("license")) {
-            val plate = data?.plate?.plate ?: data?.plate?.number ?: event.plate
-            if (!plate.isNullOrBlank()) {
-                return createPart(
-                    if (isEn) "License plate" else "Biển số xe",
-                    plate.trim()
-                )
-            }
-            return createPart(
-                if (isEn) "Vehicle" else "Phương tiện",
-                if (isEn) "Detected vehicle" else "Phương tiện"
-            )
-        }
-
-        if (rawType.contains("vehicle")) {
-            val plate = data?.plate?.plate ?: data?.plate?.number ?: event.plate
-            if (!plate.isNullOrBlank()) {
-                return createPart(
-                    if (isEn) "Vehicle" else "Phương tiện",
-                    plate.trim()
-                )
-            }
-            return createPart(
-                if (isEn) "Vehicle" else "Phương tiện",
-                if (isEn) "Detected vehicle" else "Phương tiện"
-            )
-        }
-
-        if (rawType.contains("helmet")) {
-            return createPart(
-                if (isEn) "Violation" else "Vi phạm",
-                if (isEn) "No helmet" else "Không đội mũ bảo hiểm"
-            )
-        }
-
-        if (rawType.contains("hairnet")) {
-            return createPart(
-                if (isEn) "Safety violation" else "Vi phạm bảo hộ",
-                if (isEn) "No safety cap" else "Không đội mũ bảo hộ"
-            )
-        }
-
-        if (rawType.contains("mask")) {
-            return createPart(
-                if (isEn) "Health violation" else "Vi phạm y tế",
-                if (isEn) "No mask" else "Không đeo khẩu trang"
-            )
-        }
-
-        if (rawType.contains("glove")) {
-            return createPart(
-                if (isEn) "Safety violation" else "Vi phạm bảo hộ",
-                if (isEn) "No gloves" else "Không đeo găng tay"
+                prefix = if (hasCode) "Container" else "",
+                isEntitySubject = hasCode
             )
         }
 
         if (rawType.contains("uniform") || rawType.contains("clothing")) {
+            val hasUniformData = data != null || event.isViolation != null
             return createPart(
-                if (isEn) "Uniform" else "Đồng phục",
-                extractUniformLabel(event, isEn)
+                prefix = if (hasUniformData) (if (isEn) "Uniform" else "Trang phục") else "",
+                isEntitySubject = hasUniformData
             )
         }
 
-        if (rawType.contains("intrusion") || rawType == "logic-person" || rawType == "sensor-person-camera") {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Intrusion" else "Xâm nhập"
-            )
+        if (rawType.contains("heatmap")) {
+            val hasCount = (
+                data?.count
+                    ?: data?.peopleCount
+                    ?: data?.crowdCount
+                    ?: data?.boxes?.takeIf { it.isNotEmpty() }?.size
+                ) != null
+            return if (hasCount) {
+                EventSentenceParts(
+                    prefix = getTypeName("sensor-heatmap-camera", isEn),
+                    subject = subject,
+                    color = badgeColor,
+                    cameraName = cameraName
+                )
+            } else {
+                createPart("")
+            }
         }
 
-        if (rawType.contains("person-in")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Person entering" else "Người vào"
-            )
+        if (rawType.contains("parking") ||
+            rawType.contains("helmet") ||
+            rawType.contains("sidewalk") ||
+            rawType.contains("encroach") ||
+            rawType.contains("construct")
+        ) {
+            return createPart(if (isEn) "Violation" else "Vi phạm")
         }
 
-        if (rawType.contains("person-out")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Person leaving" else "Người ra"
-            )
+        if (rawType.contains("hairnet") || rawType.contains("glove")) {
+            return createPart(if (isEn) "Safety violation" else "Vi phạm bảo hộ")
         }
 
-        if (rawType.contains("absence")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Absence from post" else "Rời vị trí"
-            )
+        if (rawType.contains("mask")) {
+            return createPart(if (isEn) "Health violation" else "Vi phạm y tế")
         }
 
-        if (rawType.contains("crowd")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Crowd gathering" else "Tụ tập đám đông"
-            )
-        }
-
-        if (rawType.contains("fire") || rawType.contains("smoke")) {
-            val isSmokeOnly = rawType.contains("smoke") && !rawType.contains("fire")
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isSmokeOnly) (if (isEn) "Smoke" else "Khói") else (if (isEn) "Fire & smoke" else "Cháy & khói")
-            )
-        }
-
-        if (rawType.contains("garbage") || rawType.contains("litter")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Littering" else "Xả rác bừa bãi"
-            )
-        }
-
-        if (rawType.contains("sidewalk") || rawType.contains("encroach")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Sidewalk encroachment" else "Lấn chiếm vỉa hè"
-            )
-        }
-
-        if (rawType.contains("wrong") || rawType.contains("crossing")) {
-            return createPart(
-                if (isEn) "Violation" else "Vi phạm",
-                if (isEn) "Wrong-way driving" else "Đi ngược chiều"
-            )
-        }
-
-        if (rawType.contains("violence") || rawType.contains("fight")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Violent activity" else "Hành vi bạo lực"
-            )
-        }
-
-        if (rawType.contains("fall")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Fall" else "Người té ngã"
-            )
-        }
-
-        if (rawType.contains("smoking") || rawType.contains("pose")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Smoking" else "Hút thuốc lá"
-            )
-        }
-
-        if (rawType.contains("phone")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Mobile phone usage" else "Sử dụng điện thoại"
-            )
-        }
-
-        if (rawType.contains("construct")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Construction activity" else "Thi công"
-            )
-        }
-
-        if (rawType.contains("flood")) {
-            return createPart(
-                if (isEn) "Detected" else "Phát hiện",
-                if (isEn) "Flooding" else "Ngập lụt"
-            )
-        }
-
-        val cleanLabel = getTypeName(event.type, isEn)
-            .replace(REGEX_PREFIX_VI, "")
-            .replace(REGEX_PREFIX_EN, "")
-            .trim()
-            .replaceFirstChar { it.uppercase() }
-
-        return createPart(
-            if (isEn) "Detected" else "Phát hiện",
-            cleanLabel.ifEmpty { if (isEn) "AI event" else "Sự kiện AI" }
-        )
+        return createPart(if (isEn) "Detected" else "Phát hiện")
     }
 
     fun formatRelativeTime(timestampSeconds: Double, isEn: Boolean = false): String {
@@ -1145,7 +1507,7 @@ object AiTypeHelper {
         if (file.startsWith("http://") || file.startsWith("https://")) return file
         val domain = baseDomain.trimEnd('/')
         if (file.startsWith("/")) return "$domain$file"
-        val containerId = event.data?.containerId ?: "0"
+        val containerId = event.data?.containerId ?: event.data?.containerIdSnake ?: "0"
         return "$domain/Data/api/Data/Media/${event.serviceId}/$containerId/$file"
     }
 
@@ -1160,31 +1522,53 @@ object AiTypeHelper {
                     ?: data.faceCropImageSnake
                     ?: data.faceCropImage
                     ?: data.cropImage
+                    ?: data.cropImageSnake
                     ?: data.image
             }
             t0.contains("lpr") || t0.contains("plate") || data.plate != null -> {
-                data.plate?.cropImage ?: data.cropImage ?: data.image
+                data.plate?.deblurCropImage ?: data.plate?.cropImage ?: data.cropImage ?: data.cropImageSnake ?: data.image
+            }
+            isQrOrderEvent(event) -> {
+                data.objectData?.cropImage
+                    ?: extractQrDeblurCropImage(event)
+                    ?: extractQrCropImage(event)
+                    ?: extractQrFullImage(event)
+                    ?: data.cropImage
+                    ?: data.cropImageSnake
+                    ?: data.image
+            }
+            isContainerEvent(event) -> {
+                extractContainerCropImage(event)
+                    ?: data.cropImage
+                    ?: data.cropImageSnake
+                    ?: extractContainerFullImage(event)
+                    ?: data.image
             }
             t0.contains("person") || t0.contains("intrusion") -> {
-                data.cropImage ?: data.person?.cropImage ?: data.image
+                data.cropImage ?: data.cropImageSnake ?: data.person?.cropImage ?: data.image
             }
             t0.contains("helmet") -> {
-                data.image ?: data.fullImage ?: data.hat?.image ?: data.hat?.cropImage ?: data.cropImage
+                data.image ?: data.fullImage ?: data.hat?.image ?: data.hat?.cropImage ?: data.cropImage ?: data.cropImageSnake
             }
             t0.contains("uniform") || data.uniform != null -> {
-                data.image ?: data.fullImage ?: data.uniform?.image ?: data.uniform?.cropImage ?: data.cropImage
+                data.image ?: data.fullImage ?: data.uniform?.image ?: data.uniform?.cropImage ?: data.cropImage ?: data.cropImageSnake
             }
             data.vehicle?.cropImage != null || data.objectData?.image != null -> {
                 data.vehicle?.cropImage ?: data.objectData?.image ?: data.image
             }
-            else -> data.image ?: data.cropImage
+            else -> data.image ?: data.cropImage ?: data.cropImageSnake
         }
         return resolveMediaUrl(event, baseDomain, imageFile).orEmpty()
     }
 
     fun getFullImageUrl(event: EventData, baseDomain: String): String {
         val data = event.data ?: return ""
-        val imageFile = data.image ?: data.fullImage ?: data.cropImage
+        val imageFile = data.image
+            ?: data.fullImage
+            ?: extractContainerFullImage(event)
+            ?: extractQrFullImage(event)
+            ?: data.cropImage
+            ?: data.cropImageSnake
         return resolveMediaUrl(event, baseDomain, imageFile).orEmpty()
     }
 
@@ -1235,15 +1619,30 @@ object AiTypeHelper {
         val target = eventType.trim().lowercase()
         if (target.isEmpty()) return null
         val snap = permissionSnapshot
-        return snap.activeModules.firstOrNull { mod ->
+        val alias = snap.aliasLookup[target]
+        val direct = snap.activeModules.firstOrNull { mod ->
             mod.key.equals(target, ignoreCase = true) ||
+                (alias != null && mod.key.equals(alias, ignoreCase = true)) ||
                 mod.sensorType.equals(target, ignoreCase = true) ||
                 mod.eventTypes.any { it.equals(target, ignoreCase = true) }
         } ?: catalogModules.firstOrNull { mod ->
             mod.key.equals(target, ignoreCase = true) ||
+                (alias != null && mod.key.equals(alias, ignoreCase = true)) ||
                 mod.sensorType.equals(target, ignoreCase = true) ||
                 mod.eventTypes.any { it.equals(target, ignoreCase = true) }
         }
+        if (direct != null) return direct
+
+        val fallbackKey = when {
+            target.contains("qrcode") || target.contains("qr-code") || target.contains("sensor-order") || target.contains("logic-order") -> "OrderRecognition"
+            target.contains("container") -> "ContainerManagement"
+            target.contains("gesture") -> "GestureRecognition"
+            target.contains("absence") -> "AbsenceDetection"
+            target.contains("flood") -> "FloodingDetection"
+            target.contains("person-in") || target.contains("person-out") || target.contains("person_in_out") -> "PersonInOut"
+            else -> null
+        }
+        return fallbackKey?.let { findModuleByKey(it) }
     }
 
     private fun extractEventTypeEntryRule(entryElement: JsonElement?): Pair<Boolean?, String?> {
@@ -1330,7 +1729,7 @@ object AiTypeHelper {
         if (combined.isEmpty()) return ""
 
         // 1. Khớp trực tiếp theo mã sensorType / eventTypes / key
-        for (mod in defaultModules) {
+        for (mod in catalogModules) {
             if (mod.eventTypes.any { combined.contains(it.lowercase()) } ||
                 combined.contains(mod.sensorType.lowercase())
             ) {
@@ -1339,7 +1738,7 @@ object AiTypeHelper {
         }
 
         // 2. Khớp theo tên bài AI tiếng Việt / tiếng Anh (kể cả bản rút gọn bỏ tiền tố "Phát hiện " / "Detected ")
-        for (mod in defaultModules) {
+        for (mod in catalogModules) {
             val viFull = mod.labelVi.lowercase()
             val viShort = mod.labelVi.replace(REGEX_PREFIX_VI, "").trim().lowercase()
             val enFull = mod.labelEn.lowercase()
@@ -1358,26 +1757,32 @@ object AiTypeHelper {
             combined.contains("người lạ") || combined.contains("stranger") -> "sensor-face-unknown-camera"
             combined.contains("khuôn mặt") -> "logic-face"
             combined.contains("biển số") || combined.contains("license plate") -> "sensor-license-plate"
+            combined.contains("đơn hàng") || combined.contains("mã đơn") || combined.contains("qrcode") || combined.contains("qr code") -> "sensor-qrcode"
+            combined.contains("container") -> "sensor-container"
             combined.contains("mũ bảo hiểm") || combined.contains("helmet") -> "sensor-helmet-camera"
             combined.contains("cháy") || combined.contains("khói") -> "sensor-fire-camera"
             combined.contains("đông người") || combined.contains("đám đông") -> "sensor-crowd-camera"
             combined.contains("trang phục") || combined.contains("đồng phục") -> "sensor-uniform-camera"
-            combined.contains("người vào") || combined.contains("person entering") || combined.contains("person entry") -> "sensor-person-in"
-            combined.contains("người ra") || combined.contains("person leaving") || combined.contains("person exit") -> "sensor-person-out"
-            combined.contains("rời vị trí") || combined.contains("absence") -> "sensor-absence-tracking-camera"
+            combined.contains("vào ra") || combined.contains("people counting") -> "sensor-person-in-out"
+            combined.contains("người vào") || combined.contains("person in") || combined.contains("person entering") || combined.contains("person entry") -> "sensor-person-in"
+            combined.contains("người ra") || combined.contains("person out") || combined.contains("person leaving") || combined.contains("person exit") -> "sensor-person-out"
+            combined.contains("cử chỉ") || combined.contains("gesture") -> "sensor-gesture-camera"
+            combined.contains("rời vị trí") || combined.contains("off-post") || combined.contains("absence") -> "sensor-absence-tracking-camera"
             combined.contains("xâm nhập") -> "sensor-person-camera"
-            combined.contains("đỗ xe") -> "sensor-parking-camera"
-            combined.contains("xả rác") -> "sensor-littering-camera"
+            combined.contains("dừng đỗ") || combined.contains("đỗ xe") || combined.contains("parking") -> "sensor-parking-camera"
+            combined.contains("đổ rác") || combined.contains("xả rác") || combined.contains("garbage") || combined.contains("litter") -> "sensor-littering-camera"
             combined.contains("vỉa hè") || combined.contains("lấn chiếm") -> "sensor-encroachment-camera"
-            combined.contains("thi công") -> "sensor-construction-camera"
+            combined.contains("xây dựng") || combined.contains("thi công") || combined.contains("construction") -> "sensor-construction-camera"
             combined.contains("ngược chiều") -> "sensor-crossing-tracking"
             combined.contains("đánh nhau") || combined.contains("bạo lực") -> "sensor-violence"
             combined.contains("hút thuốc") -> "sensor-smoking"
+            combined.contains("điện thoại") || combined.contains("phone") -> "sensor-phone-usage"
             combined.contains("người ngã") || combined.contains("té ngã") -> "sensor-fall-person-camera"
+            combined.contains("đối tượng") || combined.contains("object detection") || combined.contains("object tracking") -> "sensor-object-tracking"
             combined.contains("găng tay") -> "sensor-gloves"
             combined.contains("mũ bảo hộ") -> "sensor-hairnet"
             combined.contains("khẩu trang") -> "sensor-face-masked"
-            combined.contains("ngập lụt") || combined.contains("ngập nước") -> "flooding"
+            combined.contains("ngập lụt") || combined.contains("ngập nước") || combined.contains("flood") -> "sensor-flood"
             else -> ""
         }
     }

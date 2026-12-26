@@ -2463,6 +2463,112 @@ private fun EventInfoBoard(
             }
         }
 
+        // 1b. Mã đơn hàng (QR) — đồng bộ BaseAiEventDetailModal.vue (.qrcode-data-item)
+        if (display.isQrOrder) {
+            EventInfoDataRow(label = if (isEn) "Order / QR Code" else "Mã đơn hàng (QR)") {
+                if (display.qrCodeText.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(spacing.space8)
+                    ) {
+                        ColoredLabelBadge(text = display.qrCodeText, color = display.qrBadgeColor)
+                        val copyBtnShape = remember(spacing.radiusTiny) { RoundedCornerShape(spacing.radiusTiny) }
+                        Box(
+                            modifier = Modifier
+                                .size(spacing.space24 + spacing.space2)
+                                .clip(copyBtnShape)
+                                .background(colors.controlBg)
+                                .clickable {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("order_code", display.qrCodeText))
+                                    MobileTopPopupManager.success(
+                                        if (isEn) "Copied order code: ${display.qrCodeText}"
+                                        else "Đã sao chép mã đơn hàng: ${display.qrCodeText}"
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.Copy,
+                                contentDescription = if (isEn) "Copy order code" else "Sao chép mã đơn hàng",
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(spacing.iconXSmall)
+                            )
+                        }
+                    }
+                } else {
+                    InfoValueText(
+                        text = if (isEn) "Unread QR code" else "Chưa đọc được mã",
+                        color = colors.textMuted,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        // 1c. Mã Container & Mã ISO — đồng bộ BaseAiEventDetailModal.vue (.container-data-item / .container-iso-data-item)
+        if (display.isContainer) {
+            EventInfoDataRow(label = if (isEn) "Container Code" else "Mã Container") {
+                if (display.containerCodeText.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(spacing.space8)
+                    ) {
+                        ColoredLabelBadge(text = display.containerCodeText, color = display.containerBadgeColor)
+                        val copyBtnShape = remember(spacing.radiusTiny) { RoundedCornerShape(spacing.radiusTiny) }
+                        Box(
+                            modifier = Modifier
+                                .size(spacing.space24 + spacing.space2)
+                                .clip(copyBtnShape)
+                                .background(colors.controlBg)
+                                .clickable {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("container_code", display.containerCodeText))
+                                    MobileTopPopupManager.success(
+                                        if (isEn) "Copied container code: ${display.containerCodeText}"
+                                        else "Đã sao chép mã container: ${display.containerCodeText}"
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.Copy,
+                                contentDescription = if (isEn) "Copy container code" else "Sao chép mã container",
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(spacing.iconXSmall)
+                            )
+                        }
+                    }
+                } else {
+                    InfoValueText(
+                        text = if (isEn) "Unread code" else "Chưa đọc được mã",
+                        color = colors.textMuted,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            if (display.containerIsoCode.isNotEmpty()) {
+                EventInfoDataRow(label = if (isEn) "ISO Code" else "Mã ISO") {
+                    val isoShape = remember(spacing.radiusXSmall) { RoundedCornerShape(spacing.radiusXSmall) }
+                    Box(
+                        modifier = Modifier
+                            .clip(isoShape)
+                            .background(colors.controlBg)
+                            .border(spacing.borderThin, colors.border, isoShape)
+                            .padding(horizontal = spacing.space8, vertical = spacing.space3)
+                    ) {
+                        Text(
+                            text = display.containerIsoCode,
+                            color = colors.textStrong,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
         // 2. Face Recognition: Định danh + Nhóm (FaceEventDetailFrame.vue)
         display.face?.let { face ->
             EventInfoDataRow(label = if (isEn) "Identity" else "Định danh") {
@@ -2643,6 +2749,15 @@ private suspend fun shareEvent(
         appendLine(subjectText)
         if (display.plateNumber.isNotEmpty()) {
             appendLine(if (isEn) "License plate: ${display.plateNumber}" else "Biển số xe: ${display.plateNumber}")
+        }
+        if (display.isQrOrder && display.qrCodeText.isNotEmpty()) {
+            appendLine(if (isEn) "Order / QR Code: ${display.qrCodeText}" else "Mã đơn hàng (QR): ${display.qrCodeText}")
+        }
+        if (display.isContainer && display.containerCodeText.isNotEmpty()) {
+            appendLine(if (isEn) "Container Code: ${display.containerCodeText}" else "Mã Container: ${display.containerCodeText}")
+        }
+        if (display.isContainer && display.containerIsoCode.isNotEmpty()) {
+            appendLine(if (isEn) "ISO Code: ${display.containerIsoCode}" else "Mã ISO: ${display.containerIsoCode}")
         }
         display.face?.let { face ->
             if (face.profileName.isNotBlank() && face.profileName != "---") {

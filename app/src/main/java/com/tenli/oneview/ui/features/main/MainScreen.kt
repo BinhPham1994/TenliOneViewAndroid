@@ -146,6 +146,8 @@ import com.tenli.oneview.ui.component.MobileTopBar
 import com.tenli.oneview.ui.component.SheetActionButtons
 import com.tenli.oneview.ui.component.WaveDotsLoading
 import com.tenli.oneview.ui.component.rememberIsEnglish
+import com.tenli.oneview.ui.features.dashboard.AiDashboardScreen
+import com.tenli.oneview.ui.features.dashboard.AiDashboardViewModel
 import com.tenli.oneview.ui.features.event.EventScreen
 import com.tenli.oneview.ui.features.event.EventViewModel
 import com.tenli.oneview.ui.features.home.HomeScreen
@@ -178,6 +180,7 @@ import kotlin.math.abs
 private val OrderedMainTabs = listOf(
     MainTab.Home,
     MainTab.Event,
+    MainTab.Dashboard,
     MainTab.Monitor,
     MainTab.Setting
 )
@@ -194,13 +197,13 @@ private val PageExitEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 // --- Ngưỡng cử chỉ vuốt chuyển tab (khớp MobileLayout.vue) ---
 /** Bỏ qua chạm sát mép trái/phải để nhường cử chỉ Back hệ thống */
 private val SwipeEdgeBuffer = 20.dp
-/** Bỏ qua vùng thanh điều hướng dưới cùng */
-private val SwipeBottomNavExclusion = 96.dp
+/** Bỏ qua vùng thanh điều hướng dưới cùng (bao gồm nút "Điều hành" nhô cao ở giữa) */
+private val SwipeBottomNavExclusion = 116.dp
 /** Khoảng di chuyển tối thiểu để khóa hướng (ngang/dọc) */
 private val SwipeDirectionLockThreshold = 8.dp
 private val SwipeMinFlickDistance = 26.dp
 private const val SWIPE_MIN_FLICK_VELOCITY_DP_PER_MS = 0.25f
-private const val SWIPE_HORIZONTAL_DOMINANCE = 1.2f
+private const val SWIPE_HORIZONTAL_DOMINANCE = 1.45f
 
 // --- Cuộn về đầu danh sách ---
 private const val SCROLL_TO_TOP_JUMP_THRESHOLD = 12
@@ -246,6 +249,7 @@ fun MainScreen(
         buildList {
             add(MainTab.Home)
             if (uiState.canAccessEvents) add(MainTab.Event)
+            if (uiState.canAccessEvents) add(MainTab.Dashboard)
             if (uiState.canAccessLiveStream) add(MainTab.Monitor)
             add(MainTab.Setting)
         }
@@ -268,21 +272,24 @@ fun MainScreen(
         }
     }
 
-    // Cache window ahead/behind cho Trang chủ: prefetch dần các hàng bài AI phía dưới trong khoảng nghỉ giữa các frame
-    // và giữ lại Hero Carousel / Stat Grid / các hàng phía trên khi cuộn qua để kéo lên xuống đạt 0ms re-subcompose.
-    val homeCacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 1.25f) }
+    // Cache window gọn (0.35x phía trước, 1.0x phía sau): prefetch vừa đủ 1-2 hàng bài AI kế tiếp mà không tạo
+    // cơn bão subcompose + giải mã 10+ ảnh đồng thời khi cuộn dọc, đồng thời giữ sẵn màn phía trên khi kéo lên.
+    val homeCacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.35f, behindFraction = 1.0f) }
     val homeListState = rememberLazyListState(cacheWindow = homeCacheWindow)
     val monitorGridState: LazyGridState = rememberLazyGridState()
     val eventListState = rememberLazyListState()
+    val dashboardListState = rememberLazyListState()
     val settingListState = rememberLazyListState()
 
     val homeTopSizes = remember { createTopItemSizeCache() }
     val eventTopSizes = remember { createTopItemSizeCache() }
+    val dashboardTopSizes = remember { createTopItemSizeCache() }
     val settingTopSizes = remember { createTopItemSizeCache() }
     val monitorTopRowSizes = remember { createTopItemSizeCache() }
 
     TrackTopItemSizesEffect(homeListState, homeTopSizes)
     TrackTopItemSizesEffect(eventListState, eventTopSizes)
+    TrackTopItemSizesEffect(dashboardListState, dashboardTopSizes)
     TrackTopItemSizesEffect(settingListState, settingTopSizes)
     TrackTopRowSizesEffect(monitorGridState, monitorTopRowSizes)
 
@@ -340,6 +347,7 @@ fun MainScreen(
                 snapshotFlow {
                     !homeListState.isScrollInProgress &&
                         !eventListState.isScrollInProgress &&
+                        !dashboardListState.isScrollInProgress &&
                         !monitorGridState.isScrollInProgress &&
                         !isDraggingTab
                 }.first { it }
@@ -347,6 +355,7 @@ fun MainScreen(
                     snapshotFlow {
                         homeListState.isScrollInProgress ||
                             eventListState.isScrollInProgress ||
+                            dashboardListState.isScrollInProgress ||
                             monitorGridState.isScrollInProgress ||
                             isDraggingTab
                     }.first { it }
@@ -407,6 +416,7 @@ fun MainScreen(
     val isScreenUncovered = isLifecycleStarted && !showNotificationConfigPage && !showAboutPage && !isOverlayCovered
     val isHomeActive = uiState.currentTab == MainTab.Home && isScreenUncovered
     val isEventActive = uiState.currentTab == MainTab.Event && isScreenUncovered
+    val isDashboardActive = uiState.currentTab == MainTab.Dashboard && isScreenUncovered
     val isMonitorActive = uiState.currentTab == MainTab.Monitor && isScreenUncovered
 
     LaunchedEffect(isHomeActive) {
@@ -467,6 +477,7 @@ fun MainScreen(
                     val (targetListState, knownSizes) = when (targetTab) {
                         MainTab.Home -> homeListState to homeTopSizes
                         MainTab.Event -> eventListState to eventTopSizes
+                        MainTab.Dashboard -> dashboardListState to dashboardTopSizes
                         MainTab.Setting -> settingListState to settingTopSizes
                         MainTab.Monitor -> eventListState to eventTopSizes
                     }
@@ -775,13 +786,18 @@ fun MainScreen(
                 } else {
                     null
                 }
+                val dashboardViewModel: AiDashboardViewModel? = if (MainTab.Dashboard in effectiveMountedTabs) {
+                    viewModel(factory = AiDashboardViewModel.Factory)
+                } else {
+                    null
+                }
                 val monitorViewModel: MonitorViewModel? = if (MainTab.Monitor in effectiveMountedTabs) {
                     viewModel(factory = MonitorViewModel.Factory)
                 } else {
                     null
                 }
 
-                var pendingEventNav by remember { mutableStateOf<Triple<TimeFilter, Int?, String?>?>(null) }
+                var pendingEventNav by remember { mutableStateOf<Pair<Triple<TimeFilter, Int?, String?>, String?>?>(null) }
                 var pendingMonitorNav by remember { mutableStateOf<CameraQuickFilter?>(null) }
                 var pendingMonitorCamera by remember { mutableStateOf<CameraModel?>(null) }
 
@@ -789,7 +805,8 @@ fun MainScreen(
                     val nav = pendingEventNav
                     if (eventViewModel != null && nav != null) {
                         pendingEventNav = null
-                        eventViewModel.applyExternalNavigationFilter(nav.first, nav.second, nav.third)
+                        val (triple, camUuid) = nav
+                        eventViewModel.applyExternalNavigationFilter(triple.first, triple.second, triple.third, camUuid)
                         eventListState.scrollToItem(0)
                     }
                 }
@@ -854,21 +871,27 @@ fun MainScreen(
                         }
                 }
 
-                val onHomeNavigateToEvents: (TimeFilter, Int?, String?) -> Unit = remember(switchToTab, scope) {
-                    { timeFilter, serviceId, aiType ->
+                val onDashboardNavigateToEvents: (TimeFilter, Int?, String?, String?) -> Unit = remember(switchToTab, scope) {
+                    { timeFilter, serviceId, aiType, cameraUuid ->
                         if (canAccessEventsState) {
                             if (MainTab.Event !in mountedTabs) {
                                 mountedTabs = mountedTabs + MainTab.Event
                             }
                             val evVm = currentEventViewModel
                             if (evVm != null) {
-                                evVm.applyExternalNavigationFilter(timeFilter, serviceId, aiType)
+                                evVm.applyExternalNavigationFilter(timeFilter, serviceId, aiType, cameraUuid)
                                 scope.launch { eventListState.scrollToItem(0) }
                             } else {
-                                pendingEventNav = Triple(timeFilter, serviceId, aiType)
+                                pendingEventNav = Triple(timeFilter, serviceId, aiType) to cameraUuid
                             }
                             switchToTab(MainTab.Event, true)
                         }
+                    }
+                }
+
+                val onHomeNavigateToEvents: (TimeFilter, Int?, String?) -> Unit = remember(onDashboardNavigateToEvents) {
+                    { timeFilter, serviceId, aiType ->
+                        onDashboardNavigateToEvents(timeFilter, serviceId, aiType, null)
                     }
                 }
 
@@ -972,6 +995,18 @@ fun MainScreen(
                                                     listState = eventListState,
                                                     isTabActive = isEventActive,
                                                     onEventClick = onEventIdClick
+                                                )
+                                            }
+                                        }
+
+                                        MainTab.Dashboard -> {
+                                            if (dashboardViewModel != null) {
+                                                AiDashboardScreen(
+                                                    viewModel = dashboardViewModel,
+                                                    listState = dashboardListState,
+                                                    isTabActive = isDashboardActive,
+                                                    onEventClick = onEventIdClick,
+                                                    onNavigateToEvents = onDashboardNavigateToEvents
                                                 )
                                             }
                                         }

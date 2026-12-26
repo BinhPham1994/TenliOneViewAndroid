@@ -1001,6 +1001,18 @@ private fun CallEventSubjectBadges(
                         add(display.vehicleType to AiTypeHelper.getAiColor(enrichedEvent?.type))
                     }
                 }
+                display?.isQrOrder == true && display.qrCodeText.isNotBlank() -> {
+                    add(display.qrCodeText to display.qrBadgeColor)
+                }
+                display?.isContainer == true &&
+                    (display.containerCodeText.isNotBlank() || display.containerIsoCode.isNotBlank()) -> {
+                    if (display.containerCodeText.isNotBlank()) {
+                        add(display.containerCodeText to display.containerBadgeColor)
+                    }
+                    if (display.containerIsoCode.isNotBlank()) {
+                        add(display.containerIsoCode to display.containerBadgeColor.copy(alpha = 0.85f))
+                    }
+                }
                 display?.uniform != null -> {
                     val uni = display.uniform
                     if (uni.isIdentified && uni.personName.isNotBlank()) {

@@ -280,6 +280,7 @@ class HomeViewModel(
     private var favoriteSnapshotsJob: Job? = null
     private val realtimeTriggerChannel = Channel<Boolean>(Channel.CONFLATED)
     @Volatile private var isHomeTabActive: Boolean = true
+    @Volatile private var isUserScrolling: Boolean = false
     @Volatile private var pendingNotifyRefresh: Boolean = false
     @Volatile private var pendingNetworkRefresh: Boolean = false
     @Volatile private var pendingCameraStatusRecompute: Boolean = false
@@ -346,6 +347,24 @@ class HomeViewModel(
         listenToWebSocket()
         webSocketManager.connectAllReports()
         refreshFavoriteCameraSnapshots(_uiState.value.favoriteCameraIds)
+    }
+
+    fun setUserScrolling(scrolling: Boolean) {
+        if (isUserScrolling == scrolling) return
+        isUserScrolling = scrolling
+        if (scrolling || !isHomeTabActive) return
+        if (pendingCameraStatusRecompute) {
+            pendingCameraStatusRecompute = false
+            viewModelScope.launch(Dispatchers.Default) {
+                latestCameraStatusMap = webSocketManager.cameraStatusMap.value
+                latestRecordStatusMap = webSocketManager.recordStatusMap.value
+                _uiState.update { it.withRecomputedCameraMetrics() }
+            }
+        }
+        if (pendingNotifyRefresh && _uiState.value.selectedFilter == TimeFilter.TODAY) {
+            pendingNotifyRefresh = false
+            realtimeTriggerChannel.trySend(false)
+        }
     }
 
     fun setHomeTabActive(active: Boolean) {
@@ -562,6 +581,10 @@ class HomeViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             for (mayLagDbCommit in realtimeTriggerChannel) {
                 if (!isHomeTabActive || _uiState.value.selectedFilter != TimeFilter.TODAY) continue
+                if (isUserScrolling) {
+                    pendingNotifyRefresh = true
+                    continue
+                }
                 processRealtimeRecentEvents(mayLagDbCommit = mayLagDbCommit)
                 delay(REALTIME_MIN_INTERVAL_MS)
             }
@@ -569,7 +592,7 @@ class HomeViewModel(
         viewModelScope.launch {
             webSocketManager.notifyEvent.collect { notify ->
                 if (_uiState.value.selectedFilter == TimeFilter.TODAY) {
-                    if (isHomeTabActive) {
+                    if (isHomeTabActive && !isUserScrolling) {
                         val mayLag = notify.event != WebSocketManager.TOPIC_APP_RESUMED
                         realtimeTriggerChannel.trySend(mayLag)
                     } else {
@@ -583,7 +606,7 @@ class HomeViewModel(
                 .debounce(STATUS_DEBOUNCE_MS)
                 .collect { statusMap ->
                     latestCameraStatusMap = statusMap
-                    if (isHomeTabActive) {
+                    if (isHomeTabActive && !isUserScrolling) {
                         _uiState.update { it.withRecomputedCameraMetrics() }
                     } else {
                         pendingCameraStatusRecompute = true
@@ -595,7 +618,7 @@ class HomeViewModel(
                 .debounce(STATUS_DEBOUNCE_MS)
                 .collect { recMap ->
                     latestRecordStatusMap = recMap
-                    if (isHomeTabActive) {
+                    if (isHomeTabActive && !isUserScrolling) {
                         _uiState.update { it.withRecomputedCameraMetrics() }
                     } else {
                         pendingCameraStatusRecompute = true

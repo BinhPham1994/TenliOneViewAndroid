@@ -13,12 +13,19 @@ import com.tenli.oneview.data.network.api.BsApi
 import com.tenli.oneview.data.network.api.EventApi
 import com.tenli.oneview.data.network.api.VmsApi
 import com.tenli.oneview.model.network.AIServiceModel
+import com.tenli.oneview.model.network.BsProfileGroupModel
 import com.tenli.oneview.model.network.CameraImageLinkModel
 import com.tenli.oneview.model.network.CameraModel
 import com.tenli.oneview.model.network.EventData
+import com.tenli.oneview.model.network.EventProfileGroupCountModel
 import com.tenli.oneview.model.network.Monitor
+import com.tenli.oneview.model.network.UniformCountByLabelModel
+import com.tenli.oneview.model.network.VehicleCountByPrefixModel
+import com.tenli.oneview.model.network.VehicleQuickCountModel
 import com.tenli.oneview.model.network.VmsCountOverviewModel
+import com.tenli.oneview.model.network.VmsEventCountByCameraModel
 import com.tenli.oneview.model.network.VmsEventCountByTypeModel
+import com.tenli.oneview.model.network.VmsEventStatisticalOverTimeModel
 import com.tenli.oneview.ui.features.home.TimeFilter
 import com.tenli.oneview.ui.utils.AiTypeHelper
 import com.tenli.oneview.util.safeApiCall
@@ -140,6 +147,103 @@ class DashboardRepository(
         serviceId: String?
     ): Response<List<VmsEventCountByTypeModel>> =
         bsApi.getVmsEventCountByType(fromTime = fromTime, toTime = toTime, serviceId = serviceId)
+
+    suspend fun getVmsEventSummaryByTime(
+        fromTime: Long,
+        toTime: Long,
+        eventType: String? = null,
+        dataEventType: String? = null,
+        serviceId: String? = null
+    ): Response<List<VmsEventStatisticalOverTimeModel>> =
+        bsApi.getVmsEventSummaryByTime(
+            fromTime = fromTime,
+            toTime = toTime,
+            eventType = eventType,
+            dataEventType = dataEventType,
+            serviceId = serviceId
+        )
+
+    suspend fun getVmsEventCountByCamera(
+        fromTime: Long,
+        toTime: Long,
+        eventType: String? = null,
+        dataEventType: String? = null,
+        serviceId: String? = null
+    ): Response<List<VmsEventCountByCameraModel>> =
+        bsApi.getVmsEventCountByCamera(
+            fromTime = fromTime,
+            toTime = toTime,
+            eventType = eventType,
+            dataEventType = dataEventType,
+            serviceId = serviceId
+        )
+
+    suspend fun getVehicleSummaryByTime(
+        fromTime: Long,
+        toTime: Long,
+        serviceId: String? = null
+    ): Response<List<VmsEventStatisticalOverTimeModel>> =
+        bsApi.getVehicleSummaryByTime(
+            fromTime = fromTime,
+            toTime = toTime,
+            serviceId = serviceId
+        )
+
+    suspend fun getVehicleCountByLabel(
+        fromTime: Long,
+        toTime: Long,
+        serviceId: String? = null,
+        eventType: String? = null
+    ): Response<List<VehicleQuickCountModel>> =
+        bsApi.getVehicleCountByLabel(
+            fromTime = fromTime,
+            toTime = toTime,
+            serviceId = serviceId,
+            eventType = eventType
+        )
+
+    suspend fun getVehicleCountByPrefix(
+        fromTime: Long,
+        toTime: Long,
+        serviceId: String? = null
+    ): Response<List<VehicleCountByPrefixModel>> =
+        bsApi.getVehicleCountByPrefix(
+            fromTime = fromTime,
+            toTime = toTime,
+            serviceId = serviceId
+        )
+
+    suspend fun getUniformCountByLabel(
+        fromTime: Long,
+        toTime: Long,
+        serviceId: String? = null
+    ): Response<List<UniformCountByLabelModel>> =
+        bsApi.getUniformCountByLabel(
+            fromTime = fromTime,
+            toTime = toTime,
+            serviceId = serviceId
+        )
+
+    suspend fun getEventProfileGroupCount(
+        eventType: String = "logic-face",
+        recursive: Boolean = true,
+        fromTime: Long,
+        toTime: Long,
+        serviceId: String? = null
+    ): Response<List<EventProfileGroupCountModel>> =
+        bsApi.getEventProfileGroupCount(
+            eventType = eventType,
+            recursive = recursive,
+            fromTime = fromTime,
+            toTime = toTime,
+            serviceId = serviceId
+        )
+
+    suspend fun getProfileGroupList(): Response<List<BsProfileGroupModel>> =
+        bsApi.getProfileGroupList()
+
+    fun getProfileGroupsInMemory(): List<BsProfileGroupModel> =
+        EventCacheManager.getProfileGroupsInMemory()
 
     suspend fun getCameraList(): Response<List<CameraModel>> =
         vmsApi.getCameraList()

@@ -3,11 +3,17 @@ package com.tenli.oneview.data.network.api
 import com.tenli.oneview.model.network.BsProfileGroupModel
 import com.tenli.oneview.model.network.BsProfileModel
 import com.tenli.oneview.model.network.EventData
+import com.tenli.oneview.model.network.EventProfileGroupCountModel
 import com.tenli.oneview.model.network.NotificationTokenRegisterModel
 import com.tenli.oneview.model.network.PublicConfigModel
+import com.tenli.oneview.model.network.UniformCountByLabelModel
 import com.tenli.oneview.model.network.UserNotificationSettingsModel
+import com.tenli.oneview.model.network.VehicleCountByPrefixModel
+import com.tenli.oneview.model.network.VehicleQuickCountModel
 import com.tenli.oneview.model.network.VmsCountOverviewModel
+import com.tenli.oneview.model.network.VmsEventCountByCameraModel
 import com.tenli.oneview.model.network.VmsEventCountByTypeModel
+import com.tenli.oneview.model.network.VmsEventStatisticalOverTimeModel
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -49,6 +55,62 @@ interface BsApi {
         @Query("toTime") toTime: Long,
         @Query("serviceId") serviceId: String? = null
     ): Response<List<VmsEventCountByTypeModel>>
+
+    @GET("ts/api/v1/e/vms-event/summary-by-time")
+    suspend fun getVmsEventSummaryByTime(
+        @Query("fromTime") fromTime: Long,
+        @Query("toTime") toTime: Long,
+        @Query("eventType") eventType: String? = null,
+        @Query("dataEventType") dataEventType: String? = null,
+        @Query("serviceId") serviceId: String? = null
+    ): Response<List<VmsEventStatisticalOverTimeModel>>
+
+    @GET("ts/api/v1/e/vms-event/count-by-camera")
+    suspend fun getVmsEventCountByCamera(
+        @Query("fromTime") fromTime: Long,
+        @Query("toTime") toTime: Long,
+        @Query("eventType") eventType: String? = null,
+        @Query("dataEventType") dataEventType: String? = null,
+        @Query("serviceId") serviceId: String? = null
+    ): Response<List<VmsEventCountByCameraModel>>
+
+    @GET("ts/api/v1/e/vehical/summary-by-time")
+    suspend fun getVehicleSummaryByTime(
+        @Query("fromTime") fromTime: Long,
+        @Query("toTime") toTime: Long,
+        @Query("serviceId") serviceId: String? = null
+    ): Response<List<VmsEventStatisticalOverTimeModel>>
+
+    @GET("ts/api/v1/e/vehical/count-by-label")
+    suspend fun getVehicleCountByLabel(
+        @Query("fromTime") fromTime: Long,
+        @Query("toTime") toTime: Long,
+        @Query("serviceId") serviceId: String? = null,
+        @Query("eventType") eventType: String? = null
+    ): Response<List<VehicleQuickCountModel>>
+
+    @GET("ts/api/v1/e/vehical/count-by-prefix")
+    suspend fun getVehicleCountByPrefix(
+        @Query("fromTime") fromTime: Long,
+        @Query("toTime") toTime: Long,
+        @Query("serviceId") serviceId: String? = null
+    ): Response<List<VehicleCountByPrefixModel>>
+
+    @GET("ts/api/v1/e/uniform/count-by-label")
+    suspend fun getUniformCountByLabel(
+        @Query("fromTime") fromTime: Long,
+        @Query("toTime") toTime: Long,
+        @Query("serviceId") serviceId: String? = null
+    ): Response<List<UniformCountByLabelModel>>
+
+    @GET("ts/api/v1/e/attendance/eventProfileGroupCount")
+    suspend fun getEventProfileGroupCount(
+        @Query("eventType") eventType: String = "logic-face",
+        @Query("recursive") recursive: Boolean = true,
+        @Query("fromTime") fromTime: Long,
+        @Query("toTime") toTime: Long,
+        @Query("serviceId") serviceId: String? = null
+    ): Response<List<EventProfileGroupCountModel>>
 
     // ==================== Uniform Data & Config ====================
 

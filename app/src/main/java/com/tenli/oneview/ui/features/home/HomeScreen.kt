@@ -1,13 +1,12 @@
 package com.tenli.oneview.ui.features.home
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.snapping.SnapLayoutInfoProvider
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,7 +57,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -128,12 +131,15 @@ private val StatRecordingCamerasGradient = listOf(OrangeUserAccent, OrangeDeep)
 private val HomeBottomContentPadding = 130.dp
 private val FavoriteCameraCardWidth = 168.dp
 private const val HOME_CAROUSEL_ASPECT_RATIO = 16f / 9f
-private const val HOME_SHELF_IMAGE_WIDTH_PX = 540
-private const val HOME_SHELF_IMAGE_HEIGHT_PX = 304
+// 480x270 = đúng 1/4 của ảnh Full HD 1920x1080 -> BitmapFactory dùng thẳng inSampleSize=4 (giảm 4x pixel decode & bỏ bước software resize)
+private const val HOME_SHELF_IMAGE_WIDTH_PX = 480
+private const val HOME_SHELF_IMAGE_HEIGHT_PX = 270
+private const val HOME_HERO_IMAGE_WIDTH_PX = 640
+private const val HOME_HERO_IMAGE_HEIGHT_PX = 360
 private val StatLabelLetterSpacing = 0.sp
 private val FavoriteStarColor = Color(0xFFFBBF24)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel = viewModel(factory = HomeViewModel.Factory),
@@ -171,6 +177,26 @@ fun HomeScreen(
 
     LaunchedEffect(Unit) {
         viewModel.syncViewModeFromPrefs()
+    }
+
+    // Báo trạng thái đang cuộn cho ViewModel để tạm hoãn các cập nhật WebSocket nền giữa lúc ngón tay đang kéo/lướt
+    LaunchedEffect(listState, viewModel) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                viewModel.setUserScrolling(scrolling)
+            }
+    }
+
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.setUserScrolling(false)
+        }
+    }
+
+    // Giữ lại LazyListState theo từng bài AI (tắt nestedPrefetch thừa để cuộn dọc chỉ dựng 2 thẻ hiển thị mỗi hàng)
+    val shelfListStates = remember(uiState.selectedFilter, uiState.selectedServiceId) {
+        HashMap<String, LazyListState>()
     }
 
     LaunchedEffect(uiState.error) {
@@ -330,6 +356,7 @@ fun HomeScreen(
                             isLoading = uiState.isLoading,
                             shimmerProgress = sharedShimmerProgress,
                             cameraMap = cameraMap,
+                            containerWidth = containerWidthDp,
                             isEn = isEn,
                             onEventClick = handleEventCardClick,
                             onViewAllClick = handleViewAllEvents,
@@ -444,12 +471,20 @@ fun HomeScreen(
                     ) { item ->
                         val moduleEvents = uiState.aiModuleEvents[item.filterSensorType].orEmpty()
                         val isModuleLoading = item.filterSensorType in uiState.loadingAiModuleTypes
+                        val rowState = remember(item.filterSensorType, shelfListStates) {
+                            shelfListStates.getOrPut(item.filterSensorType) {
+                                LazyListState(
+                                    prefetchStrategy = LazyListPrefetchStrategy(nestedPrefetchItemCount = 0)
+                                )
+                            }
+                        }
                         HomeAiModuleEventsShelf(
                             item = item,
                             events = moduleEvents,
                             isLoading = isModuleLoading,
                             shimmerProgress = sharedShimmerProgress,
                             cameraMap = cameraMap,
+                            rowState = rowState,
                             cardWidth = shelfCardWidth,
                             containerWidth = containerWidthDp,
                             isEn = isEn,
@@ -490,6 +525,7 @@ private fun HomeRecentEventsCarouselSection(
     isLoading: Boolean,
     shimmerProgress: State<Float>,
     cameraMap: Map<String, String>,
+    containerWidth: Dp,
     isEn: Boolean,
     onEventClick: (EventData) -> Unit,
     onViewAllClick: () -> Unit,
@@ -593,6 +629,11 @@ private fun HomeRecentEventsCarouselSection(
                 }
             }
 
+            val endPad = if (events.size > 1) spacing.space24 else spacing.space10
+            val heroHeight = remember(containerWidth, spacing.space10, endPad) {
+                ((containerWidth - spacing.space10 - endPad).coerceAtLeast(120.dp)) / HOME_CAROUSEL_ASPECT_RATIO
+            }
+
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -601,35 +642,42 @@ private fun HomeRecentEventsCarouselSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .onPlaced { coords ->
-                            latestCoords[0] = coords
-                            currentOnSwipeZoneChanged(
-                                zoneKey,
-                                if (hasScrollable) coords else null
-                            )
+                            if (latestCoords[0] !== coords) {
+                                latestCoords[0] = coords
+                                currentOnSwipeZoneChanged(
+                                    zoneKey,
+                                    if (hasScrollable) coords else null
+                                )
+                            }
                         }
                 ) {
                     HorizontalPager(
                         state = pagerState,
                         contentPadding = PaddingValues(
                             start = spacing.space10,
-                            end = if (events.size > 1) spacing.space24 else spacing.space10
+                            end = endPad
                         ),
                         pageSpacing = spacing.space10,
-                        beyondViewportPageCount = 1,
+                        beyondViewportPageCount = 0,
                         key = { idx ->
                             val ev = events[idx]
                             "${ev.serviceId}_${ev.id}_${ev.time}"
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(heroHeight)
                     ) { page ->
                         val event = events[page]
                         val cameraName = event.cameraUuidOrNull?.let { cameraMap[it] }.orEmpty()
+                        val cardClick = remember(event, onEventClick) { { onEventClick(event) } }
                         MobileEventCard(
                             event = event,
                             cameraName = cameraName,
                             isListView = false,
                             enableSharedElement = false,
-                            onClick = { onEventClick(event) }
+                            imageWidthPx = HOME_HERO_IMAGE_WIDTH_PX,
+                            imageHeightPx = HOME_HERO_IMAGE_HEIGHT_PX,
+                            onClick = cardClick
                         )
                     }
                 }
@@ -654,28 +702,12 @@ private fun HomeCarouselDots(
     if (count <= 0) return
     val colors = MaterialTheme.appColors
     val spacing = MaterialTheme.spacing
-    val currentPage = pagerState.currentPage
     val selectedWidth = spacing.space18
     val unselectedWidth = spacing.space6
     val dotHeight = spacing.space6
     val dotGap = spacing.space6
     val selectedColor = colors.accent
     val unselectedColor = colors.textPlaceholder.copy(alpha = 0.45f)
-
-    val dotWidthStates = List(count) { index ->
-        animateDpAsState(
-            targetValue = if (currentPage == index) selectedWidth else unselectedWidth,
-            animationSpec = tween(durationMillis = 200),
-            label = "homeCarouselDotWidth_$index"
-        )
-    }
-    val dotColorStates = List(count) { index ->
-        animateColorAsState(
-            targetValue = if (currentPage == index) selectedColor else unselectedColor,
-            animationSpec = tween(durationMillis = 200),
-            label = "homeCarouselDotColor_$index"
-        )
-    }
     val totalWidth = selectedWidth + unselectedWidth * (count - 1) + dotGap * (count - 1)
 
     Canvas(
@@ -686,16 +718,23 @@ private fun HomeCarouselDots(
         val h = size.height
         val cornerRadius = CornerRadius(h * 0.5f, h * 0.5f)
         val gapPx = dotGap.toPx()
-        var animatedSpanPx = 0f
+        val selectedPx = selectedWidth.toPx()
+        val unselectedPx = unselectedWidth.toPx()
+        val currentPosition = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+            .coerceIn(0f, (count - 1).toFloat())
+
+        var totalSpanPx = gapPx * (count - 1)
         for (i in 0 until count) {
-            animatedSpanPx += dotWidthStates[i].value.toPx()
+            val weight = (1f - abs(currentPosition - i)).coerceIn(0f, 1f)
+            totalSpanPx += unselectedPx + (selectedPx - unselectedPx) * weight
         }
-        animatedSpanPx += gapPx * (count - 1)
-        var x = (size.width - animatedSpanPx) * 0.5f
+
+        var x = (size.width - totalSpanPx) * 0.5f
         for (i in 0 until count) {
-            val w = dotWidthStates[i].value.toPx()
+            val weight = (1f - abs(currentPosition - i)).coerceIn(0f, 1f)
+            val w = unselectedPx + (selectedPx - unselectedPx) * weight
             drawRoundRect(
-                color = dotColorStates[i].value,
+                color = lerpColor(unselectedColor, selectedColor, weight),
                 topLeft = Offset(x, 0f),
                 size = Size(w, h),
                 cornerRadius = cornerRadius
@@ -811,13 +850,20 @@ fun MobileStatCard(
             letterSpacing = StatLabelLetterSpacing
         )
         Spacer(modifier = Modifier.height(spacing.space4))
-        Text(
-            text = valueText,
-            style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        val isCompactValue = subValue.isNullOrEmpty() && mainValue.length > 8
+        Box(
+            modifier = Modifier.heightIn(min = 34.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = valueText,
+                style = (if (isCompactValue) MaterialTheme.typography.titleSmall else MaterialTheme.typography.headlineLarge)
+                    .copy(fontFeatureSettings = "tnum"),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -825,6 +871,7 @@ fun MobileStatCard(
  * Dải Camera yêu thích cuộn ngang xem nhanh 1 chạm trên Trang chủ.
  * Chỉ hiển thị khi người dùng đã ghim sao ít nhất 1 camera trong tab Trực tiếp.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeFavoriteCamerasSection(
     cameras: List<CameraModel>,
@@ -840,6 +887,9 @@ private fun HomeFavoriteCamerasSection(
     val spacing = MaterialTheme.spacing
     val currentOnSwipeZoneChanged by rememberUpdatedState(onHorizontalSwipeZoneChanged)
     val latestCoords = remember(zoneKey) { arrayOfNulls<LayoutCoordinates>(1) }
+    val favRowState = remember {
+        LazyListState(prefetchStrategy = LazyListPrefetchStrategy(nestedPrefetchItemCount = 0))
+    }
     val naturalContentWidth = remember(cameras.size, spacing.space10) {
         if (cameras.isEmpty()) {
             0.dp
@@ -877,14 +927,17 @@ private fun HomeFavoriteCamerasSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .onPlaced { coords ->
-                    latestCoords[0] = coords
-                    currentOnSwipeZoneChanged(
-                        zoneKey,
-                        if (hasScrollable) coords else null
-                    )
+                    if (latestCoords[0] !== coords) {
+                        latestCoords[0] = coords
+                        currentOnSwipeZoneChanged(
+                            zoneKey,
+                            if (hasScrollable) coords else null
+                        )
+                    }
                 }
         ) {
             LazyRow(
+                state = favRowState,
                 contentPadding = PaddingValues(horizontal = spacing.space10),
                 horizontalArrangement = Arrangement.spacedBy(spacing.space10),
                 modifier = Modifier.fillMaxWidth()
@@ -894,12 +947,13 @@ private fun HomeFavoriteCamerasSection(
                     key = { cam -> "home_fav_cam_${cam.id}" },
                     contentType = { "home_favorite_camera_card" }
                 ) { cam ->
+                    val clickCam = remember(cam, onCameraClick) { { onCameraClick(cam) } }
                     HomeFavoriteCameraCard(
                         camera = cam,
                         snapshotUrl = cameraSnapshots[cam.id],
                         isOffline = cam.id in offlineCameraIds,
                         isEn = isEn,
-                        onClick = { onCameraClick(cam) }
+                        onClick = clickCam
                     )
                 }
             }
@@ -1045,6 +1099,7 @@ private fun HomeAiModuleEventsShelf(
     isLoading: Boolean,
     shimmerProgress: State<Float>,
     cameraMap: Map<String, String>,
+    rowState: LazyListState,
     cardWidth: Dp,
     containerWidth: Dp,
     isEn: Boolean,
@@ -1140,17 +1195,20 @@ private fun HomeAiModuleEventsShelf(
             modifier = Modifier
                 .fillMaxWidth()
                 .onPlaced { coords ->
-                    latestCoords[0] = coords
-                    currentOnSwipeZoneChanged(
-                        zoneKey,
-                        if (hasHorizontalScrollableItems) coords else null
-                    )
+                    if (latestCoords[0] !== coords) {
+                        latestCoords[0] = coords
+                        currentOnSwipeZoneChanged(
+                            zoneKey,
+                            if (hasHorizontalScrollableItems) coords else null
+                        )
+                    }
                 }
         ) {
             if (isLoading && events.isEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(cardHeight)
                         .padding(horizontal = spacing.space10),
                     horizontalArrangement = Arrangement.spacedBy(spacing.space10)
                 ) {
@@ -1158,7 +1216,7 @@ private fun HomeAiModuleEventsShelf(
                         Box(
                             modifier = Modifier
                                 .width(cardWidth)
-                                .aspectRatio(HOME_CAROUSEL_ASPECT_RATIO)
+                                .height(cardHeight)
                                 .clip(cardShape)
                                 .shimmerBackground(shimmerProgress, colors.isDark, isSurfaceCard = true)
                         )
@@ -1190,11 +1248,14 @@ private fun HomeAiModuleEventsShelf(
                     )
                 }
             } else {
-                val rowState = rememberLazyListState()
-                val snapFlingBehavior = rememberSingleEventSnapFlingBehavior(
-                    lazyListState = rowState,
-                    maxSnapIndex = events.lastIndex
-                )
+                val flingBehavior = if (isHorizontallyScrollable) {
+                    rememberSingleEventSnapFlingBehavior(
+                        lazyListState = rowState,
+                        maxSnapIndex = events.lastIndex
+                    )
+                } else {
+                    ScrollableDefaults.flingBehavior()
+                }
 
                 LaunchedEffect(events.size) {
                     if (events.isNotEmpty() && rowState.firstVisibleItemIndex >= events.size) {
@@ -1204,13 +1265,15 @@ private fun HomeAiModuleEventsShelf(
 
                 LazyRow(
                     state = rowState,
-                    flingBehavior = snapFlingBehavior,
+                    flingBehavior = flingBehavior,
                     contentPadding = PaddingValues(
                         start = spacing.space10,
                         end = endContentPadding
                     ),
                     horizontalArrangement = Arrangement.spacedBy(spacing.space10),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(cardHeight)
                 ) {
                     items(
                         items = events,
@@ -1221,18 +1284,18 @@ private fun HomeAiModuleEventsShelf(
                         val showEntityBadge = remember(event.serviceId, event.id, event.time) {
                             shouldShowShelfEntityBadge(event)
                         }
-                        Box(modifier = Modifier.width(cardWidth)) {
-                            MobileEventCard(
-                                event = event,
-                                cameraName = cameraName,
-                                isListView = false,
-                                enableSharedElement = false,
-                                showGridBadge = showEntityBadge,
-                                imageWidthPx = HOME_SHELF_IMAGE_WIDTH_PX,
-                                imageHeightPx = HOME_SHELF_IMAGE_HEIGHT_PX,
-                                onClick = { onEventClick(event) }
-                            )
-                        }
+                        val cardClick = remember(event, onEventClick) { { onEventClick(event) } }
+                        MobileEventCard(
+                            event = event,
+                            cameraName = cameraName,
+                            modifier = Modifier.width(cardWidth),
+                            isListView = false,
+                            enableSharedElement = false,
+                            showGridBadge = showEntityBadge,
+                            imageWidthPx = HOME_SHELF_IMAGE_WIDTH_PX,
+                            imageHeightPx = HOME_SHELF_IMAGE_HEIGHT_PX,
+                            onClick = cardClick
+                        )
                     }
 
                     if (showViewMoreTile) {
@@ -1342,12 +1405,20 @@ private fun rememberSingleEventSnapFlingBehavior(
 
 /**
  * Trên từng hàng bài AI (đã có tên bài ở tiêu đề phía trên):
- * - Ẩn badge lặp lại tên bài AI (vd. "Rời vị trí", "Xâm nhập", "Phân tích mật độ", "Tụ tập đám đông"...).
- * - Chỉ giữ badge khi đó là định danh đối tượng cụ thể: tên người / người lạ (Khuôn mặt) hoặc số biển số xe (LPR).
+ * - Ẩn badge lặp lại tên bài AI (vd. "Phát hiện rời vị trí", "Phát hiện xâm nhập", "Phân tích mật độ người", "Phát hiện đông người"...).
+ * - Chỉ giữ badge khi đó là định danh đối tượng cụ thể: tên người / người lạ (Khuôn mặt), biển số xe (LPR),
+ *   mã đơn hàng QR (Nhận diện đơn hàng), hoặc mã Container / mã ISO (Nhận diện Container).
  */
 private fun shouldShowShelfEntityBadge(event: EventData): Boolean {
     if (AiTypeHelper.isFaceEvent(event)) {
         return AiTypeHelper.isStranger(event) || AiTypeHelper.extractFacePersonName(event).isNotEmpty()
+    }
+    if (AiTypeHelper.isQrOrderEvent(event)) {
+        return AiTypeHelper.extractPrimaryQrCode(event).isNotEmpty()
+    }
+    if (AiTypeHelper.isContainerEvent(event)) {
+        return AiTypeHelper.extractPrimaryContainerCode(event).isNotEmpty() ||
+            AiTypeHelper.extractContainerIsoCode(event).isNotEmpty()
     }
     val t = event.type.lowercase()
     if (t.contains("lpr") || t.contains("plate") || t.contains("license") || t.contains("vehicle")) {
@@ -1386,10 +1457,20 @@ fun findAllBoxes(event: EventData): List<List<Float>> {
         }
     }
 
+    fun addFloatBox(b: List<Float>?) {
+        if (b != null && b.size >= 4) {
+            boxes.add(b)
+        }
+    }
+
     addBox(d.box)
+    addBox(d.cropBox)
+    addBox(d.cropBoxSnake)
     addBox(d.uniform?.cropBox)
     addBox(d.face?.cropBox)
     addBox(d.plate?.cropBox)
+    addFloatBox(AiTypeHelper.extractQrCropBox(event))
+    addFloatBox(AiTypeHelper.extractContainerCropBox(event))
     addBox(d.attribute?.cropBox)
     addBox(d.objectData?.cropBox)
     d.boxes?.forEach { item -> addBox(item.box) }
@@ -1399,27 +1480,38 @@ fun findAllBoxes(event: EventData): List<List<Float>> {
 
 fun getEventCropUrls(event: EventData): List<String> {
     val d = event.data ?: return emptyList()
-    val containerId = d.containerId ?: return emptyList()
+    val containerId = d.containerId ?: d.containerIdSnake ?: "0"
     val domain = UserSession.domain.trimEnd('/')
     val serviceId = event.serviceId
     val urls = ArrayList<String>(4)
 
     fun addUrl(file: String?) {
-        if (!file.isNullOrEmpty() && file != d.image) {
-            val resolved = if (file.startsWith("http")) file else "$domain/Data/api/Data/Media/$serviceId/$containerId/$file"
+        val clean = file?.trim()
+        if (!clean.isNullOrEmpty() && clean != d.image) {
+            val resolved = when {
+                clean.startsWith("http://") || clean.startsWith("https://") -> clean
+                clean.startsWith("/") -> "$domain$clean"
+                else -> "$domain/Data/api/Data/Media/$serviceId/$containerId/$clean"
+            }
             if (resolved !in urls) urls.add(resolved)
         }
     }
 
     (d.plate?.deblurCropImage ?: d.plate?.cropImage)?.let(::addUrl)
+    AiTypeHelper.extractQrDeblurCropImage(event)?.let(::addUrl)
+    AiTypeHelper.extractQrCropImage(event)?.let(::addUrl)
+    AiTypeHelper.extractContainerCropImage(event)?.let(::addUrl)
     if (urls.isEmpty()) {
         addUrl(d.objectData?.cropImage)
         addUrl(d.uniform?.cropImage)
-        val faceCrop = d.face?.cropImage ?: d.faceCrop
+        val faceCrop = d.face?.cropImage ?: d.faceCrop ?: d.faceCropImageSnake ?: d.faceCropImage
         if (faceCrop != null) {
             addUrl(faceCrop)
-        } else if (d.cropImage != d.image) {
-            addUrl(d.cropImage)
+        } else {
+            val topCrop = d.cropImage ?: d.cropImageSnake
+            if (topCrop != d.image) {
+                addUrl(topCrop)
+            }
         }
         addUrl(d.attribute?.cropImage)
     }
@@ -1428,18 +1520,27 @@ fun getEventCropUrls(event: EventData): List<String> {
 
 fun getEventImageUrl(event: EventData): String? {
     val d = event.data ?: return null
-    val filename = d.image ?: d.cropImage ?: return null
-    if (filename.startsWith("http")) return filename
-    val containerId = d.containerId ?: return null
+    val filename = (
+        d.image
+            ?: d.fullImage
+            ?: AiTypeHelper.extractContainerFullImage(event)
+            ?: AiTypeHelper.extractQrFullImage(event)
+            ?: d.cropImage
+            ?: d.cropImageSnake
+        )?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (filename.startsWith("http://") || filename.startsWith("https://")) return filename
     val domain = UserSession.domain.trimEnd('/')
+    if (filename.startsWith("/")) return "$domain$filename"
+    val containerId = d.containerId ?: d.containerIdSnake ?: "0"
     return "$domain/Data/api/Data/Media/${event.serviceId}/$containerId/$filename"
 }
 
 fun getEventVideoUrl(event: EventData): String? {
     val d = event.data ?: return null
-    val filename = d.video ?: return null
-    if (filename.startsWith("http")) return filename
-    val containerId = d.containerId ?: return null
+    val filename = (d.video ?: d.videoUrl ?: d.focusVideo)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (filename.startsWith("http://") || filename.startsWith("https://")) return filename
     val domain = UserSession.domain.trimEnd('/')
+    if (filename.startsWith("/")) return "$domain$filename"
+    val containerId = d.containerId ?: d.containerIdSnake ?: "0"
     return "$domain/Data/api/Data/Media/${event.serviceId}/$containerId/$filename"
 }

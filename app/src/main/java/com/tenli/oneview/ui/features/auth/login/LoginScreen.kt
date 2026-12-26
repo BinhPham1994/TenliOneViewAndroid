@@ -136,6 +136,7 @@ private val PasswordKeyboardOptions = KeyboardOptions(
 @Composable
 fun LoginScreen(
     viewModel: LoginViewModel = viewModel(factory = LoginViewModel.Factory),
+    isSplashActive: Boolean = false,
     onLoginSuccess: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -163,6 +164,7 @@ fun LoginScreen(
 
     LoginContent(
         uiState = uiState,
+        isSplashActive = isSplashActive,
         onDomainChange = viewModel::onDomainChanged,
         onQrDomainScanned = viewModel::onQrDomainScanned,
         onProceedToCredentialsStep = viewModel::onProceedToCredentialsStep,
@@ -179,6 +181,7 @@ fun LoginScreen(
 @Composable
 private fun LoginContent(
     uiState: LoginUiState,
+    isSplashActive: Boolean,
     onDomainChange: (String) -> Unit,
     onQrDomainScanned: (String) -> Unit,
     onProceedToCredentialsStep: () -> Unit,
@@ -218,10 +221,10 @@ private fun LoginContent(
         onBackToDomainStep()
     }
 
-    LaunchedEffect(currentStep, showQrScanner) {
-        if (showQrScanner) return@LaunchedEffect
+    LaunchedEffect(currentStep, showQrScanner, isSplashActive) {
+        if (showQrScanner || isSplashActive) return@LaunchedEffect
         delay(FOCUS_DELAY_MS)
-        if (showQrScanner) return@LaunchedEffect
+        if (showQrScanner || isSplashActive) return@LaunchedEffect
         try {
             if (currentStep == LoginStep.DOMAIN) {
                 domainFocusRequester.requestFocus()
@@ -504,7 +507,7 @@ private fun LoginSettingsBar(
         // Language Switcher (`🇻🇳 VN` / `🇺🇸 EN`)
         Box {
             LoginTopPill(onClick = { showLangMenu = !showLangMenu }) {
-                Spacer(modifier = Modifier.width(spacing.space10))
+                Spacer(modifier = Modifier.width(spacing.space6))
                 Text(
                     text = if (isVietnamese) "🇻🇳" else "🇺🇸",
                     style = MaterialTheme.typography.bodySmall
@@ -516,7 +519,7 @@ private fun LoginSettingsBar(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textTitle
                 )
-                Spacer(modifier = Modifier.width(spacing.space10))
+                Spacer(modifier = Modifier.width(spacing.space6))
             }
 
             if (showLangMenu) {

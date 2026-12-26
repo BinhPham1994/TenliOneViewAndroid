@@ -854,7 +854,8 @@ class EventViewModel(
     fun applyExternalNavigationFilter(
         timeFilter: TimeFilter,
         serviceId: Int?,
-        aiType: String?
+        aiType: String?,
+        cameraUuid: String? = null
     ) {
         if (savedFilterBeforeExternalNav == null) {
             val current = _uiState.value
@@ -873,7 +874,7 @@ class EventViewModel(
             filter = timeFilter,
             serviceId = serviceId,
             aiType = aiType,
-            cameraUuid = null
+            cameraUuid = cameraUuid
         )
     }
 

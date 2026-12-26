@@ -65,6 +65,13 @@ internal data class EventDetailDisplay(
     val plateNumber: String,
     val isPlateBlacklist: Boolean,
     val canShowRelatedPlates: Boolean,
+    val isQrOrder: Boolean = false,
+    val qrCodeText: String = "",
+    val qrBadgeColor: Color = Color.Unspecified,
+    val isContainer: Boolean = false,
+    val containerCodeText: String = "",
+    val containerIsoCode: String = "",
+    val containerBadgeColor: Color = Color.Unspecified,
     val face: FaceDisplay?,
     val uniform: UniformDisplay?,
     /** Nhãn loại cảnh báo cháy / khói, null nếu không phải sự kiện cháy khói */
@@ -138,6 +145,13 @@ internal fun buildEventDetailDisplay(
     } else null
 
     val speed = d?.vehicle?.speed ?: d?.speed ?: d?.vehicleSpeed
+    val isQrOrder = AiTypeHelper.isQrOrderEvent(event)
+    val qrCodeText = if (isQrOrder) AiTypeHelper.extractQrCodes(event).joinToString(", ") else ""
+    val qrBadgeColor = if (isQrOrder) AiTypeHelper.getAiColor("sensor-qrcode") else Color.Unspecified
+    val isContainer = AiTypeHelper.isContainerEvent(event)
+    val containerCodeText = if (isContainer) AiTypeHelper.extractContainerCodes(event).joinToString(", ") else ""
+    val containerIsoCode = if (isContainer) AiTypeHelper.extractContainerIsoCode(event) else ""
+    val containerBadgeColor = if (isContainer) AiTypeHelper.getAiColor("sensor-container") else Color.Unspecified
 
     return EventDetailDisplay(
         aiTaskTitle = aiTaskTitle,
@@ -152,6 +166,13 @@ internal fun buildEventDetailDisplay(
         isPlateBlacklist = event.isPlateBlacklisted,
         canShowRelatedPlates = isVehicleRelatedEvent(event, plateNumber) &&
             AiTypeHelper.isAiTypeEnabled("sensor-license-plate"),
+        isQrOrder = isQrOrder,
+        qrCodeText = qrCodeText,
+        qrBadgeColor = qrBadgeColor,
+        isContainer = isContainer,
+        containerCodeText = containerCodeText,
+        containerIsoCode = containerIsoCode,
+        containerBadgeColor = containerBadgeColor,
         face = face,
         uniform = uniform,
         fireAlertLabel = fireAlertLabel,
@@ -181,89 +202,99 @@ private fun resolveLocationText(event: EventData, camera: CameraModel?, aiServic
 }
 
 /**
- * Matches `aiTaskName` in `BaseAiEventDetailModal.vue` lines 1323-1422.
+ * Khớp 100% với `resolveAiTaskName` trong `src/utils/aiEventClassifier.ts` của `tenli-oneview`:
+ * 1. Tra cứu module qua `AiTypeHelper.findModuleByEventType(rawType)` → dùng tên chính thức của `mod.sensorType`
+ * 2. Tra cứu trực tiếp `AiTypeHelper.getTypeName(rawType, isEn)`
+ * 3. Phân loại dự phòng theo payload / từ khóa (khớp `classifyAiEventTask`)
  */
-private fun resolvePwaAiTaskTitle(event: EventData, isEn: Boolean): String {
+internal fun resolvePwaAiTaskTitle(event: EventData, isEn: Boolean): String {
     val rawType = event.type.trim()
+
+    if (rawType.isNotEmpty()) {
+        val mod = AiTypeHelper.findModuleByEventType(rawType)
+        if (mod != null) {
+            val modName = AiTypeHelper.getTypeName(mod.sensorType, isEn)
+            if (modName.isNotBlank() && modName != mod.sensorType) {
+                return modName
+            }
+            return if (isEn) mod.labelEn else mod.labelVi
+        }
+
+        val directName = AiTypeHelper.getTypeName(rawType, isEn)
+        if (directName.isNotBlank() && directName != rawType) {
+            return directName
+        }
+    }
+
     val tStr = rawType.lowercase()
-
-    if (AiTypeHelper.isFaceEvent(event)) {
-        return if (isEn) "Face recognition" else "Nhận diện khuôn mặt"
+    return when {
+        tStr.contains("no_mask") || tStr.contains("no-mask") || tStr.contains("masked") ->
+            AiTypeHelper.getTypeName("sensor-face-masked", isEn)
+        AiTypeHelper.isFaceEvent(event) ->
+            AiTypeHelper.getTypeName("logic-face", isEn)
+        AiTypeHelper.isQrOrderEvent(event) ->
+            AiTypeHelper.getTypeName("sensor-qrcode", isEn)
+        AiTypeHelper.isContainerEvent(event) ->
+            AiTypeHelper.getTypeName("sensor-container", isEn)
+        tStr.contains("lpr") || tStr.contains("plate") || tStr.contains("license") || event.data?.plate != null ->
+            AiTypeHelper.getTypeName("sensor-license-plate", isEn)
+        tStr.contains("fire") || tStr.contains("smoke") ->
+            AiTypeHelper.getTypeName("sensor-fire-camera", isEn)
+        tStr.contains("crowd") ->
+            AiTypeHelper.getTypeName("sensor-crowd-camera", isEn)
+        tStr.contains("uniform") || tStr.contains("clothing") ->
+            AiTypeHelper.getTypeName("sensor-uniform-camera", isEn)
+        tStr.contains("vehicle") || tStr.contains("object-end") ->
+            AiTypeHelper.getTypeName("sensor-vehicle-camera", isEn)
+        tStr.contains("helmet") ->
+            AiTypeHelper.getTypeName("sensor-helmet-camera", isEn)
+        tStr.contains("parking") ->
+            AiTypeHelper.getTypeName("sensor-parking-camera", isEn)
+        tStr.contains("wrong_way") || tStr.contains("wrong-way") || tStr.contains("crossing") ->
+            AiTypeHelper.getTypeName("sensor-crossing-tracking", isEn)
+        tStr.contains("fall") ->
+            AiTypeHelper.getTypeName("sensor-fall-person-camera", isEn)
+        tStr.contains("person-in") || tStr.contains("person-out") || tStr.contains("person_in_out") ->
+            AiTypeHelper.getTypeName("sensor-person-in-out", isEn)
+        tStr.contains("absence") ->
+            AiTypeHelper.getTypeName("sensor-absence-tracking-camera", isEn)
+        tStr.contains("gesture") ->
+            AiTypeHelper.getTypeName("sensor-gesture-camera", isEn)
+        tStr.contains("flood") ->
+            AiTypeHelper.getTypeName("sensor-flood", isEn)
+        tStr.contains("person") || tStr.contains("intrusion") ->
+            AiTypeHelper.getTypeName("sensor-person-camera", isEn)
+        tStr.contains("sidewalk") || tStr.contains("encroachment") ->
+            AiTypeHelper.getTypeName("sensor-encroachment-camera", isEn)
+        tStr.contains("garbage") || tStr.contains("littering") ->
+            AiTypeHelper.getTypeName("sensor-littering-camera", isEn)
+        tStr.contains("smoking") || tStr.contains("pose") ->
+            AiTypeHelper.getTypeName("sensor-smoking", isEn)
+        tStr.contains("phone") ->
+            AiTypeHelper.getTypeName("sensor-phone-usage", isEn)
+        tStr.contains("violence") ->
+            AiTypeHelper.getTypeName("sensor-violence", isEn)
+        tStr.contains("gloves") || tStr.contains("glove") ->
+            AiTypeHelper.getTypeName("sensor-gloves", isEn)
+        tStr.contains("hairnet") ->
+            AiTypeHelper.getTypeName("sensor-hairnet", isEn)
+        tStr.contains("construction") ->
+            AiTypeHelper.getTypeName("sensor-construction-camera", isEn)
+        tStr.contains("heatmap") ->
+            AiTypeHelper.getTypeName("sensor-heatmap-camera", isEn)
+        tStr.contains("object") ->
+            AiTypeHelper.getTypeName("sensor-object-tracking", isEn)
+        rawType.isNotEmpty() -> rawType
+        else -> if (isEn) "AI Event" else "Sự kiện AI"
     }
-    if (tStr.contains("lpr") || tStr.contains("plate") || tStr.contains("license") || event.data?.plate != null) {
-        return if (isEn) "License plate recognition" else "Nhận diện biển số xe"
-    }
-    if (tStr.contains("fire") || tStr.contains("smoke")) {
-        return if (isEn) "Fire & smoke detection" else "Phát hiện cháy / khói"
-    }
-    if (tStr.contains("crowd")) {
-        return if (isEn) "Crowd detection" else "Phát hiện đám đông"
-    }
-    if (tStr.contains("uniform") || tStr.contains("clothing")) {
-        return if (isEn) "Uniform monitoring" else "Giám sát đồng phục"
-    }
-    if (tStr.contains("vehicle") || tStr.contains("object-end")) {
-        return if (isEn) "Vehicle recognition" else "Nhận diện phương tiện"
-    }
-    if (tStr.contains("helmet")) {
-        return if (isEn) "No helmet detection" else "Phát hiện không đội mũ bảo hiểm"
-    }
-    if (tStr.contains("parking")) {
-        return if (isEn) "Illegal parking" else "Dừng đỗ sai quy định"
-    }
-    if (tStr.contains("wrong_way") || tStr.contains("crossing")) {
-        return if (isEn) "Wrong-way driving" else "Đi ngược chiều"
-    }
-    if (tStr.contains("person-in")) {
-        return if (isEn) "Person entry detection" else "Phát hiện người vào"
-    }
-    if (tStr.contains("person-out")) {
-        return if (isEn) "Person exit detection" else "Phát hiện người ra"
-    }
-    if (tStr.contains("absence")) {
-        return if (isEn) "Absence detection" else "Phát hiện rời vị trí"
-    }
-    if (tStr.contains("fall")) {
-        return if (isEn) "Fall detection" else "Phát hiện té ngã"
-    }
-    if (tStr.contains("person") || tStr.contains("intrusion")) {
-        return if (isEn) "Intrusion detection" else "Phát hiện xâm nhập"
-    }
-    if (tStr.contains("sidewalk") || tStr.contains("encroachment")) {
-        return if (isEn) "Sidewalk encroachment" else "Lấn chiếm vỉa hè"
-    }
-    if (tStr.contains("garbage") || tStr.contains("littering")) {
-        return if (isEn) "Littering detection" else "Phát hiện xả rác"
-    }
-    if (tStr.contains("smoking") || tStr.contains("pose")) {
-        return if (isEn) "Smoking detection" else "Phát hiện hút thuốc"
-    }
-    if (tStr.contains("phone")) {
-        return if (isEn) "Phone usage" else "Sử dụng điện thoại"
-    }
-    if (tStr.contains("violence")) {
-        return if (isEn) "Violent behavior" else "Hành vi bạo lực"
-    }
-    if (tStr.contains("no_mask") || tStr.contains("masked") || tStr.contains("mask")) {
-        return if (isEn) "No mask violation" else "Không đeo khẩu trang"
-    }
-    if (tStr.contains("gloves") || tStr.contains("glove")) {
-        return if (isEn) "No gloves violation" else "Không đeo găng tay"
-    }
-    if (tStr.contains("hairnet")) {
-        return if (isEn) "No safety cap" else "Không đội mũ bảo hộ"
-    }
-    if (tStr.contains("construction")) {
-        return if (isEn) "Construction detection" else "Phát hiện thi công"
-    }
-
-    return AiTypeHelper.getTypeName(rawType, isEn)
 }
 
 private val NonVehicleKeywords = listOf(
     "uniform", "clothing", "fire", "smoke", "crowd", "face", "attendance",
-    "fall", "smoking", "phone", "violence", "gloves", "hairnet", "mask",
-    "garbage", "littering", "intrusion", "person", "heatmap", "construction"
+    "fall", "smoking", "phone", "violence", "gloves", "hairnet",
+    "face-masked", "no-mask", "no_mask", "mask",
+    "garbage", "littering", "intrusion", "person", "heatmap", "construction",
+    "flood", "gesture", "absence", "qrcode", "order", "container"
 )
 
 private val VehicleKeywords = listOf(
@@ -274,7 +305,9 @@ private val VehicleKeywords = listOf(
 
 private fun isVehicleRelatedEvent(event: EventData, plateNumber: String): Boolean {
     if (plateNumber.isNotEmpty()) return true
-    if (AiTypeHelper.isFaceEvent(event)) return false
+    if (AiTypeHelper.isFaceEvent(event) || AiTypeHelper.isQrOrderEvent(event) || AiTypeHelper.isContainerEvent(event)) {
+        return false
+    }
     val d = event.data
     if (d?.plate != null || d?.vehicle != null) return true
     val t = event.type.lowercase()

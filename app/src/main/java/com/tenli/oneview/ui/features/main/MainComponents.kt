@@ -125,11 +125,11 @@ enum class CameraDetailTab {
 
 private data class NavItem<T>(val tab: T, @StringRes val labelRes: Int, val icon: ImageVector)
 
-// Tab order matching tenli-oneview MobileLayout.vue:
-// 1. Trang chủ (Home) -> 2. Sự kiện (Event) -> 3. Trực tiếp (Monitor/Live) -> 4. Cài đặt (Setting)
+// 5 tab chính: Trang chủ -> Sự kiện -> [Điều hành (nhô cao ở giữa)] -> Trực tiếp -> Cài đặt
 private val MainNavItems = listOf(
     NavItem(MainTab.Home, R.string.tab_home, LucideIcons.Home),
     NavItem(MainTab.Event, R.string.tab_event, LucideIcons.Bell),
+    NavItem(MainTab.Dashboard, R.string.tab_dashboard, LucideIcons.LayoutDashboard),
     NavItem(MainTab.Monitor, R.string.tab_monitor, LucideIcons.Video),
     NavItem(MainTab.Setting, R.string.tab_setting, LucideIcons.Settings)
 )
@@ -145,12 +145,12 @@ private val CameraDetailNavItems = listOf(
 // ---------------------------------------------------------------------------------------------
 // Bảng màu riêng của hiệu ứng Liquid Glass (đặc thù, không đổi theo token theme chung)
 // ---------------------------------------------------------------------------------------------
-private val DockGlassDarkTop = Color(0xF219263E)
-private val DockGlassDarkMid = Color(0xF50E1729)
-private val DockGlassDarkBottom = Color(0xF2142238)
-private val DockGlassLightTop = Color(0xF7FFFFFF)
-private val DockGlassLightMid = Color(0xEFF7F8FB)
-private val DockGlassLightBottom = Color(0xF7FFFFFF)
+private val DockGlassDarkTop = Color(0xE818253D)
+private val DockGlassDarkMid = Color(0xED0E1729)
+private val DockGlassDarkBottom = Color(0xE8132036)
+private val DockGlassLightTop = Color(0xEEFFFFFF)
+private val DockGlassLightMid = Color(0xE6F8FAFD)
+private val DockGlassLightBottom = Color(0xEEFFFFFF)
 private val GlassCausticSky = Color(0xFF38BDF8)
 private val PillBlueDeep = Color(0xFF1D4ED8)
 private val PillLightMid = Color(0xFFF4F8FF)
@@ -158,30 +158,30 @@ private val PillLightBottom = Color(0xFFE9F2FF)
 private val PillLightBottomDragging = Color(0xFFDDEBFF)
 private val PillLightSpecular = Color(0xFFE8F1FF)
 
-// Kích thước hiệu ứng (px tính trong DrawScope – không phụ thuộc thang spacing)
-private val DockAmbientShadowBlur = 18.dp
-private val DockAmbientShadowOffsetY = 6.dp
-private val DockContactShadowBlur = 5.dp
-private val DockContactShadowOffsetY = 2.dp
+// Kích thước hiệu ứng tinh gọn, thanh thoát (px tính trong DrawScope)
+private val DockAmbientShadowBlur = 12.dp
+private val DockAmbientShadowOffsetY = 4.dp
+private val DockContactShadowBlur = 4.dp
+private val DockContactShadowOffsetY = 1.5.dp
 private val DockAmbientShadowInset = 2.dp
 private val DockContactShadowInset = 1.dp
-private val DockRimBloomStroke = 5.dp
-private val DockRimBloomBlur = 4.5.dp
-private val DockInnerBevelStroke = 1.6.dp
-private val DockInnerBevelInset = 2.1.dp
-private val DockSpecularRimStroke = 1.65.dp
-private val DockSpecularRimInset = 0.7.dp
-private val DockOuterContourStroke = 0.65.dp
-private val PillShadowBlur = 9.dp
-private val PillShadowBlurDragging = 13.dp
-private val PillShadowOffsetY = 2.5.dp
-private val PillShadowOffsetYDragging = 4.dp
+private val DockRimBloomStroke = 3.5.dp
+private val DockRimBloomBlur = 3.5.dp
+private val DockInnerBevelStroke = 1.1.dp
+private val DockInnerBevelInset = 1.6.dp
+private val DockSpecularRimStroke = 1.2.dp
+private val DockSpecularRimInset = 0.6.dp
+private val DockOuterContourStroke = 0.55.dp
+private val PillShadowBlur = 5.dp
+private val PillShadowBlurDragging = 8.dp
+private val PillShadowOffsetY = 1.5.dp
+private val PillShadowOffsetYDragging = 2.5.dp
 private val PillShadowInset = 1.dp
-private val PillRimBloomStroke = 3.5.dp
-private val PillRimBloomBlur = 3.dp
-private val PillInnerSpecularStroke = 1.4.dp
-private val PillInnerSpecularInset = 0.65.dp
-private val PillOuterContourStroke = 0.85.dp
+private val PillRimBloomStroke = 2.dp
+private val PillRimBloomBlur = 2.dp
+private val PillInnerSpecularStroke = 1.dp
+private val PillInnerSpecularInset = 0.5.dp
+private val PillOuterContourStroke = 0.65.dp
 
 /**
  * Custom modifier vẽ hiệu ứng "iPhone iOS 26 Liquid Glass" cho thanh Dock chính:
@@ -206,12 +206,12 @@ private fun Modifier.iosLiquidGlassDock(isDark: Boolean): Modifier = this.drawWi
         )
     }
 
-    // 1. Paint bóng đổ ngoài (Ambient + Contact Shadow)
+    // 1. Paint bóng đổ ngoài nhẹ nhàng (Ambient + Contact Shadow)
     val ambientDyPx = DockAmbientShadowOffsetY.toPx()
     val ambientShadowColor = if (isDark) {
-        Color.Black.copy(alpha = 0.62f)
+        Color.Black.copy(alpha = 0.48f)
     } else {
-        Slate900.copy(alpha = 0.13f)
+        Slate900.copy(alpha = 0.085f)
     }
     val ambientShadowPaint = FrameworkPaint(FrameworkPaint.ANTI_ALIAS_FLAG).apply {
         color = ambientShadowColor.toArgb()
@@ -220,9 +220,9 @@ private fun Modifier.iosLiquidGlassDock(isDark: Boolean): Modifier = this.drawWi
 
     val contactDyPx = DockContactShadowOffsetY.toPx()
     val contactShadowColor = if (isDark) {
-        Color.Black.copy(alpha = 0.42f)
+        Color.Black.copy(alpha = 0.30f)
     } else {
-        Slate900.copy(alpha = 0.07f)
+        Slate900.copy(alpha = 0.045f)
     }
     val contactShadowPaint = FrameworkPaint(FrameworkPaint.ANTI_ALIAS_FLAG).apply {
         color = contactShadowColor.toArgb()
@@ -563,9 +563,9 @@ private fun Modifier.iosLiquidGlassActivePill(
         val shadowBlurPx = (if (dragging) PillShadowBlurDragging else PillShadowBlur).toPx()
         val shadowDyPx = (if (dragging) PillShadowOffsetYDragging else PillShadowOffsetY).toPx()
         val pillShadowColor = if (isDark) {
-            if (dragging) BrandPrimary.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.48f)
+            if (dragging) BrandPrimary.copy(alpha = 0.30f) else Color.Black.copy(alpha = 0.26f)
         } else {
-            if (dragging) BrandPrimary.copy(alpha = 0.22f) else BrandContainerDark.copy(alpha = 0.14f)
+            if (dragging) BrandPrimary.copy(alpha = 0.14f) else BrandContainerDark.copy(alpha = 0.05f)
         }
         val pillShadowPaint = FrameworkPaint(FrameworkPaint.ANTI_ALIAS_FLAG).apply {
             color = pillShadowColor.toArgb()
@@ -574,27 +574,26 @@ private fun Modifier.iosLiquidGlassActivePill(
 
         val pillBodyBrush = if (isDark) {
             Brush.verticalGradient(
-                0.0f to BrandActiveNavDark.copy(alpha = if (dragging) 0.44f else 0.32f),
-                0.50f to BrandPrimary.copy(alpha = if (dragging) 0.28f else 0.18f),
-                1.0f to PillBlueDeep.copy(alpha = if (dragging) 0.36f else 0.25f)
+                0.0f to BrandActiveNavDark.copy(alpha = if (dragging) 0.34f else 0.22f),
+                0.50f to BrandPrimary.copy(alpha = if (dragging) 0.22f else 0.14f),
+                1.0f to PillBlueDeep.copy(alpha = if (dragging) 0.28f else 0.18f)
             )
         } else {
             Brush.verticalGradient(
-                0.0f to Color.White,
-                0.52f to PillLightMid,
-                1.0f to if (dragging) PillLightBottomDragging else PillLightBottom
+                0.0f to BrandPrimary.copy(alpha = if (dragging) 0.13f else 0.075f),
+                1.0f to BrandPrimary.copy(alpha = if (dragging) 0.17f else 0.11f)
             )
         }
 
         val pillTopSheenBrush = Brush.verticalGradient(
             colors = if (isDark) {
                 listOf(
-                    Color.White.copy(alpha = if (dragging) 0.28f else 0.20f),
+                    Color.White.copy(alpha = if (dragging) 0.18f else 0.12f),
                     Color.Transparent
                 )
             } else {
                 listOf(
-                    Color.White,
+                    Color.White.copy(alpha = 0.55f),
                     Color.White.copy(alpha = 0.0f)
                 )
             },
@@ -603,9 +602,9 @@ private fun Modifier.iosLiquidGlassActivePill(
         )
 
         val outerPillContourColor = if (isDark) {
-            BrandActiveNavDark.copy(alpha = if (dragging) 0.55f else 0.35f)
+            BrandActiveNavDark.copy(alpha = if (dragging) 0.42f else 0.22f)
         } else {
-            BrandPrimary.copy(alpha = if (dragging) 0.26f else 0.15f)
+            BrandPrimary.copy(alpha = if (dragging) 0.20f else 0.10f)
         }
 
         return ImageBitmap(bmpWidth, bmpHeight, ImageBitmapConfig.Argb8888).also { bitmap ->
@@ -689,6 +688,122 @@ private fun Modifier.iosLiquidGlassActivePill(
     }
 }
 
+/**
+ * Nút tròn nổi gọn nhẹ dành riêng cho mục "Điều hành" nằm nhô cao thanh thoát ở chính giữa thanh Dock.
+ * Pre-render sẵn 2 trạng thái (inactive & active) ra ImageBitmap trong `drawWithCache` => 0ms BlurMaskFilter khi chạy 120Hz.
+ */
+private fun Modifier.iosLiquidGlassCenterOrb(
+    isDark: Boolean,
+    isActiveProvider: () -> Boolean
+): Modifier = this.drawWithCache {
+    val radius = minOf(size.width, size.height) / 2f
+    val center = Offset(size.width / 2f, size.height / 2f)
+    val orbPath = Path().apply {
+        addOval(Rect(center = center, radius = radius))
+    }
+
+    val shadowBlurPx = 8.dp.toPx()
+    val shadowDyPx = 2.5.dp.toPx()
+    val padX = ceil(shadowBlurPx * 2f).toInt()
+    val padTop = ceil(shadowBlurPx * 2f).toInt()
+    val padBottom = ceil(shadowBlurPx * 2f + shadowDyPx).toInt()
+    val bmpW = ceil(size.width).toInt() + padX * 2
+    val bmpH = ceil(size.height).toInt() + padTop + padBottom
+
+    val sheenSize = Size(size.width, size.height * 0.48f)
+    val outerRingStroke = Stroke(width = 1.8.dp.toPx())
+
+    fun renderOrb(active: Boolean): ImageBitmap? {
+        if (bmpW <= 0 || bmpH <= 0 || radius <= 0f) return null
+
+        val shadowColor = when {
+            active && isDark -> BrandPrimary.copy(alpha = 0.50f)
+            active -> BrandPrimary.copy(alpha = 0.36f)
+            isDark -> Color.Black.copy(alpha = 0.40f)
+            else -> BrandPrimary.copy(alpha = 0.20f)
+        }
+        val shadowPaint = FrameworkPaint(FrameworkPaint.ANTI_ALIAS_FLAG).apply {
+            color = shadowColor.toArgb()
+            maskFilter = BlurMaskFilter(shadowBlurPx, BlurMaskFilter.Blur.NORMAL)
+        }
+
+        val bodyBrush = if (active) {
+            Brush.verticalGradient(
+                0.0f to Color(0xFF3B82F6),
+                0.55f to BrandPrimary,
+                1.0f to PillBlueDeep
+            )
+        } else {
+            Brush.verticalGradient(
+                0.0f to Color(0xFF60A5FA),
+                0.55f to Color(0xFF3B82F6),
+                1.0f to BrandPrimary
+            )
+        }
+
+        val topSheenBrush = Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (active) 0.34f else 0.26f),
+                Color.Transparent
+            ),
+            startY = 0f,
+            endY = size.height * 0.48f
+        )
+
+        val outerCollarColor = if (isDark) {
+            Color(0xFF152238).copy(alpha = 0.92f)
+        } else {
+            Color.White.copy(alpha = 0.96f)
+        }
+
+        return ImageBitmap(bmpW, bmpH, ImageBitmapConfig.Argb8888).also { bitmap ->
+            CanvasDrawScope().draw(
+                density = this,
+                layoutDirection = layoutDirection,
+                canvas = Canvas(bitmap),
+                size = Size(bmpW.toFloat(), bmpH.toFloat())
+            ) {
+                translate(left = padX.toFloat(), top = padTop.toFloat()) {
+                    clipPath(orbPath, clipOp = ClipOp.Difference) {
+                        drawIntoCanvas { canvas ->
+                            canvas.nativeCanvas.drawCircle(
+                                center.x,
+                                center.y + shadowDyPx,
+                                radius - 1.dp.toPx(),
+                                shadowPaint
+                            )
+                        }
+                    }
+
+                    clipPath(orbPath) {
+                        drawCircle(brush = bodyBrush, radius = radius, center = center)
+                        drawRect(brush = topSheenBrush, topLeft = Offset.Zero, size = sheenSize)
+                    }
+
+                    // Vòng cổ trắng mảnh tạo khoảng tách sạch sẽ khỏi mặt kính Dock
+                    drawCircle(
+                        color = outerCollarColor,
+                        radius = (radius - outerRingStroke.width / 2f).coerceAtLeast(1f),
+                        center = center,
+                        style = outerRingStroke
+                    )
+                }
+            }
+        }
+    }
+
+    val inactiveBmp = renderOrb(active = false)
+    val activeBmp = renderOrb(active = true)
+    val drawTopLeft = Offset(-padX.toFloat(), -padTop.toFloat())
+
+    onDrawBehind {
+        val bmp = if (isActiveProvider()) activeBmp else inactiveBmp
+        if (bmp != null) {
+            drawImage(image = bmp, topLeft = drawTopLeft)
+        }
+    }
+}
+
 /** Lực cản cao su khi kéo viên nang vượt ra ngoài [0, maxLeftPx] */
 private fun rubberBand(rawLeft: Float, maxLeftPx: Float): Float = when {
     rawLeft < 0f -> -(-rawLeft).pow(RUBBER_BAND_EXPONENT)
@@ -715,7 +830,8 @@ fun MainBottomNavigation(
         items = filteredItems,
         currentTab = currentTab,
         onTabClick = onTabClick,
-        onScrollToTop = onScrollToTop
+        onScrollToTop = onScrollToTop,
+        elevatedCenterTab = MainTab.Dashboard.takeIf { tab -> filteredItems.any { it.tab == tab } }
     )
 }
 
@@ -735,7 +851,8 @@ fun CameraDetailBottomNavigation(
         items = filteredItems,
         currentTab = currentTab,
         onTabClick = onTabClick,
-        onScrollToTop = onScrollToTop
+        onScrollToTop = onScrollToTop,
+        elevatedCenterTab = null
     )
 }
 
@@ -744,7 +861,8 @@ private fun <T> LiquidGlassBottomNavigation(
     items: List<NavItem<T>>,
     currentTab: T,
     onTabClick: (T) -> Unit,
-    onScrollToTop: (T) -> Unit
+    onScrollToTop: (T) -> Unit,
+    elevatedCenterTab: T? = null
 ) {
     val colors = MaterialTheme.appColors
     val spacing = MaterialTheme.spacing
@@ -757,6 +875,17 @@ private fun <T> LiquidGlassBottomNavigation(
     val inactiveContentColor = if (isDark) Slate300 else Slate600
 
     val selectedIndex = items.indexOfFirst { it.tab == currentTab }.coerceAtLeast(0)
+    val elevatedIndex = remember(items, elevatedCenterTab) {
+        if (elevatedCenterTab == null) -1 else items.indexOfFirst { it.tab == elevatedCenterTab }
+    }
+    val hasElevatedCenter = elevatedIndex >= 0
+    val dockHeight = if (hasElevatedCenter) {
+        (spacing.bottomNavHeight - spacing.space8).coerceAtLeast(54.dp)
+    } else {
+        spacing.bottomNavHeight
+    }
+    val dockInnerPad = if (hasElevatedCenter) spacing.space4 else spacing.space5
+    val elevatedProtrusion = if (hasElevatedCenter) spacing.space14 else 0.dp
     val scope = rememberCoroutineScope()
 
     // Đọc giá trị mới nhất trong gesture detector mà không phải khởi động lại pointerInput
@@ -779,27 +908,42 @@ private fun <T> LiquidGlassBottomNavigation(
     }
     val tabShape = remember(spacing.radiusExtraLarge) { RoundedCornerShape(spacing.radiusExtraLarge) }
 
-    val iconSize = spacing.iconRegular + spacing.space2
+    val iconSize = if (hasElevatedCenter) spacing.iconRegular else spacing.iconRegular + spacing.space2
     val selectedIconOffset = -spacing.space1
     val dragIconOffset = -spacing.space2
+    val isElevatedHighlighted = hasElevatedCenter && (
+        if (isDraggingNav && dragHoverIndex != null) dragHoverIndex == elevatedIndex
+        else selectedIndex == elevatedIndex
+        )
+    val flatPillAlphaState = animateFloatAsState(
+        targetValue = if (isElevatedHighlighted) 0f else 1f,
+        animationSpec = tween(durationMillis = NAV_CONTENT_ANIM_DURATION_MS),
+        label = "flatPillAlpha"
+    )
+    val horizontalPad = if (items.size >= 5) spacing.space12 else spacing.space14
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = spacing.space14, vertical = spacing.space10),
-        contentAlignment = Alignment.Center
+            .padding(
+                start = horizontalPad,
+                end = horizontalPad,
+                top = if (hasElevatedCenter) spacing.space2 else spacing.space10,
+                bottom = spacing.space8
+            ),
+        contentAlignment = Alignment.BottomCenter
     ) {
         BoxWithConstraints(
             modifier = Modifier
-                // Trên tablet/foldable giữ Dock gọn ở giữa thay vì kéo dài toàn màn hình
+                // Trên tablet/foldable giữ Dock gọn ở giữa thay vì kéo dài toàn màn hình;
+                // chiều cao bao gồm cả phần nhô lên của nút giữa để chạm mép trên nút giữa nhạy 100%.
                 .widthIn(max = spacing.contentMaxWidth)
                 .fillMaxWidth()
-                .height(spacing.bottomNavHeight)
-                .then(dockGlassModifier)
-                .padding(spacing.space5)
+                .height(dockHeight + elevatedProtrusion)
         ) {
-            val tabWidth = maxWidth / items.size
+            val innerDockWidth = (maxWidth - dockInnerPad * 2).coerceAtLeast(1.dp)
+            val tabWidth = innerDockWidth / items.size
             val tabWidthPx = with(density) { tabWidth.toPx() }
             val maxLeftPx = tabWidthPx * (items.size - 1)
 
@@ -830,28 +974,38 @@ private fun <T> LiquidGlassBottomNavigation(
                 label = "pillScale"
             )
 
-            // Sliding Liquid Glass Capsule Indicator
-            // graphicsLayer: viên nang có layer riêng => di chuyển/scale không vẽ lại Dock (blur shadow),
-            // và giá trị animation chỉ được đọc ở pha layout/draw (không recompose mỗi frame).
+            // Nền thanh Liquid Glass Dock mảnh gọn (nút giữa nhô cao thanh thoát vượt mép trên)
             Box(
                 modifier = Modifier
-                    .offset {
-                        val xPx = if (!activeDragLeftPx.isNaN()) activeDragLeftPx else indicatorLeftAnim.value
-                        IntOffset(xPx.roundToInt(), 0)
-                    }
-                    .width(tabWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        val s = pillScaleState.value
-                        scaleX = s
-                        scaleY = s
-                    }
-                    .then(activePillGlassModifier)
-            )
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(dockHeight)
+                    .then(dockGlassModifier)
+                    .padding(dockInnerPad)
+            ) {
+                // Sliding Liquid Glass Capsule Indicator (tự ẩn mượt khi đang chọn/lướt qua nút nhô giữa "Điều hành")
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            val xPx = if (!activeDragLeftPx.isNaN()) activeDragLeftPx else indicatorLeftAnim.value
+                            IntOffset(xPx.roundToInt(), 0)
+                        }
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            val s = pillScaleState.value
+                            scaleX = s
+                            scaleY = s
+                            alpha = flatPillAlphaState.value
+                        }
+                        .then(activePillGlassModifier)
+                )
+            }
 
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(horizontal = dockInnerPad)
                     // Layer riêng cho icon/nhãn: animation màu/scale của tab không làm vẽ lại Dock
                     .graphicsLayer()
                     .pointerInput(tabWidthPx, items.size) {
@@ -941,7 +1095,7 @@ private fun <T> LiquidGlassBottomNavigation(
                         )
                     },
                 horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Bottom
             ) {
                 items.forEachIndexed { index, item ->
                     val isSelected = if (isDraggingNav && dragHoverIndex != null) {
@@ -950,23 +1104,162 @@ private fun <T> LiquidGlassBottomNavigation(
                         currentTab == item.tab
                     }
                     val isDragTarget = isDraggingNav && dragHoverIndex == index
-                    LiquidGlassNavTabItem(
-                        item = item,
-                        isSelected = isSelected,
-                        isDragTarget = isDragTarget,
-                        isCurrentTab = currentTab == item.tab,
-                        activeContentColor = activeContentColor,
-                        inactiveContentColor = inactiveContentColor,
-                        iconSize = iconSize,
-                        selectedIconOffset = selectedIconOffset,
-                        dragIconOffset = dragIconOffset,
-                        tabShape = tabShape,
-                        onTabClick = onTabClick,
-                        onScrollToTop = onScrollToTop
-                    )
+                    if (index == elevatedIndex) {
+                        LiquidGlassCenterElevatedTabItem(
+                            item = item,
+                            isSelected = isSelected,
+                            isDragTarget = isDragTarget,
+                            isCurrentTab = currentTab == item.tab,
+                            isDark = isDark,
+                            activeContentColor = activeContentColor,
+                            inactiveContentColor = inactiveContentColor,
+                            onTabClick = onTabClick,
+                            onScrollToTop = onScrollToTop
+                        )
+                    } else {
+                        LiquidGlassNavTabItem(
+                            item = item,
+                            isSelected = isSelected,
+                            isDragTarget = isDragTarget,
+                            isCurrentTab = currentTab == item.tab,
+                            activeContentColor = activeContentColor,
+                            inactiveContentColor = inactiveContentColor,
+                            iconSize = iconSize,
+                            selectedIconOffset = selectedIconOffset,
+                            dragIconOffset = dragIconOffset,
+                            topDockOffset = elevatedProtrusion + dockInnerPad,
+                            bottomDockPad = dockInnerPad,
+                            tabShape = tabShape,
+                            onTabClick = onTabClick,
+                            onScrollToTop = onScrollToTop
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun <T> RowScope.LiquidGlassCenterElevatedTabItem(
+    item: NavItem<T>,
+    isSelected: Boolean,
+    isDragTarget: Boolean,
+    isCurrentTab: Boolean,
+    isDark: Boolean,
+    activeContentColor: Color,
+    inactiveContentColor: Color,
+    onTabClick: (T) -> Unit,
+    onScrollToTop: (T) -> Unit
+) {
+    val spacing = MaterialTheme.spacing
+    val isActiveState by rememberUpdatedState(isSelected)
+    val isActiveProvider = remember { { isActiveState } }
+    val orbModifier = remember(isDark, isActiveProvider) {
+        Modifier.iosLiquidGlassCenterOrb(
+            isDark = isDark,
+            isActiveProvider = isActiveProvider
+        )
+    }
+
+    val labelColorState = animateColorAsState(
+        targetValue = if (isSelected) activeContentColor else inactiveContentColor,
+        animationSpec = tween(durationMillis = NAV_CONTENT_ANIM_DURATION_MS),
+        label = "centerLabelColor"
+    )
+    val orbScaleState = animateFloatAsState(
+        targetValue = when {
+            isDragTarget -> 1.10f
+            isSelected -> 1.06f
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "centerOrbScale"
+    )
+    val orbOffsetYState = animateDpAsState(
+        targetValue = when {
+            isDragTarget -> (-3).dp
+            isSelected -> (-1.5).dp
+            else -> 0.dp
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "centerOrbOffsetY"
+    )
+
+    val label = stringResource(id = item.labelRes)
+    val painter = rememberVectorPainter(image = item.icon)
+    val baseCaptionStyle = MaterialTheme.typography.caption
+    val labelStyle = remember(baseCaptionStyle, isSelected) {
+        baseCaptionStyle.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium)
+    }
+    val orbSize = (42.dp * spacing.scaleFactor).coerceIn(38.dp, 46.dp)
+    val orbIconSize = spacing.iconRegular
+
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                if (isCurrentTab) {
+                    onScrollToTop(item.tab)
+                } else {
+                    onTabClick(item.tab)
+                }
+            },
+        contentAlignment = Alignment.TopCenter
+    ) {
+        // Viên tròn xanh gọn nhẹ nhô lên tinh tế phía trên thanh Dock
+        Box(
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .graphicsLayer {
+                    translationY = orbOffsetYState.value.toPx()
+                    val s = orbScaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .size(orbSize)
+                .then(orbModifier),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .semantics {
+                        contentDescription = label
+                        role = Role.Image
+                    }
+                    .size(orbIconSize)
+                    .drawBehind {
+                        with(painter) {
+                            draw(
+                                size = this@drawBehind.size,
+                                colorFilter = ColorFilter.tint(Color.White)
+                            )
+                        }
+                    }
+            )
+        }
+
+        // Nhãn "Điều hành" thẳng hàng đáy cùng 4 mục còn lại
+        BasicText(
+            text = label,
+            style = labelStyle,
+            color = { labelColorState.value },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = spacing.space10)
+        )
     }
 }
 
@@ -981,6 +1274,8 @@ private fun <T> RowScope.LiquidGlassNavTabItem(
     iconSize: Dp,
     selectedIconOffset: Dp,
     dragIconOffset: Dp,
+    topDockOffset: Dp,
+    bottomDockPad: Dp,
     tabShape: RoundedCornerShape,
     onTabClick: (T) -> Unit,
     onScrollToTop: (T) -> Unit
@@ -1023,6 +1318,7 @@ private fun <T> RowScope.LiquidGlassNavTabItem(
         modifier = Modifier
             .weight(1f)
             .fillMaxHeight()
+            .padding(top = topDockOffset, bottom = bottomDockPad)
             .clip(tabShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
