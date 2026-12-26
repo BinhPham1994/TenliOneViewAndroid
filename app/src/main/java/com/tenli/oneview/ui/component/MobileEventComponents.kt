@@ -983,6 +983,7 @@ fun MobileSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
     actionText: String? = null,
+    actionColor: Color = MaterialTheme.appColors.activeContent,
     onTitleClick: (() -> Unit)? = null,
     onActionClick: (() -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
@@ -1040,12 +1041,12 @@ fun MobileSectionHeader(
                     text = actionText!!,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = colors.activeContent
+                    color = actionColor
                 )
                 Icon(
                     imageVector = LucideIcons.ChevronRight,
                     contentDescription = null,
-                    tint = colors.activeContent,
+                    tint = actionColor,
                     modifier = Modifier.size(spacing.iconXSmall)
                 )
             }

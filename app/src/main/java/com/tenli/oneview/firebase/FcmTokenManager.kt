@@ -98,7 +98,9 @@ object FcmTokenManager {
     fun init(context: Context) {
         appContext = context.applicationContext
         runCatching {
-            GlobalData.preferences.edit { remove(PREF_SERVER_FIREBASE_CONFIG) }
+            if (GlobalData.preferences.contains(PREF_SERVER_FIREBASE_CONFIG)) {
+                GlobalData.preferences.edit { remove(PREF_SERVER_FIREBASE_CONFIG) }
+            }
         }
     }
 

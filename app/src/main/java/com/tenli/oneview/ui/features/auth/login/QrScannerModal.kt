@@ -50,13 +50,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.outlined.FlashOff
-import androidx.compose.material.icons.outlined.FlashOn
-import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.outlined.WarningAmber
+import com.tenli.oneview.ui.theme.LucideIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -429,7 +423,7 @@ private fun CameraQrPreview(
                     .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Close,
+                    imageVector = LucideIcons.X,
                     contentDescription = "Close",
                     tint = Color.White
                 )
@@ -462,7 +456,7 @@ private fun CameraQrPreview(
                         .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                 ) {
                     Icon(
-                        imageVector = if (isTorchOn) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
+                        imageVector = if (isTorchOn) LucideIcons.Zap else LucideIcons.ZapOff,
                         contentDescription = "Flash",
                         tint = Color.White
                     )
@@ -541,7 +535,7 @@ private fun CameraQrPreview(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.WarningAmber,
+                        imageVector = LucideIcons.AlertTriangle,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(22.dp)
@@ -573,7 +567,7 @@ private fun CameraQrPreview(
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.VerifiedUser,
+                        imageVector = LucideIcons.ShieldCheck,
                         contentDescription = null,
                         tint = Color(0xFF38BDF8),
                         modifier = Modifier.size(18.dp)
@@ -750,7 +744,7 @@ private fun PermissionRequiredContent(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Outlined.QrCodeScanner,
+                imageVector = LucideIcons.QrCode,
                 contentDescription = null,
                 tint = Color(0xFF38BDF8),
                 modifier = Modifier.size(36.dp)

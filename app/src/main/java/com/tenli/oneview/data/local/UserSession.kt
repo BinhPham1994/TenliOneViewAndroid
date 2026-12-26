@@ -20,9 +20,8 @@ object UserSession {
     @Volatile var savedUsername: String = ""
     @Volatile var savedPassword: String = ""
 
-    private val fallbackGson by lazy { Gson() }
     private val gson: Gson
-        get() = runCatching { GlobalData.gson }.getOrElse { fallbackGson }
+        get() = GlobalData.sessionGson
 
     private const val DOMAIN_KEY = "DOMAIN_KEY"
 
@@ -70,9 +69,23 @@ object UserSession {
         savedPassword = sp.getString(AppKeys.PASSWORD_KEY, "").orEmpty()
         val userDataJson = sp.getString(AppKeys.USER_DATA_KEY, null)
         if (!userDataJson.isNullOrEmpty() && userData == null) {
-            userData = runCatching { gson.fromJson(userDataJson, UserData::class.java) }.getOrNull()
+            userData = runCatching {
+                gson.fromJson(userDataJson, UserData::class.java)?.sanitized()
+            }.getOrNull()
         }
         UserPermissionManager.syncFromUserSession()
+    }
+
+    private fun UserData.sanitized(): UserData {
+        val safeUuid = (uuid as String?).orEmpty()
+        val safeName = (name as String?).orEmpty()
+        val safeEmail = (email as String?).orEmpty()
+        val safePhone = (phoneNumber as String?).orEmpty()
+        return if (safeUuid === uuid && safeName === name && safeEmail === email && safePhone === phoneNumber) {
+            this
+        } else {
+            copy(uuid = safeUuid, name = safeName, email = safeEmail, phoneNumber = safePhone)
+        }
     }
 
     @Synchronized

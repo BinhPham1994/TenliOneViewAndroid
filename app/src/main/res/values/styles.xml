@@ -1,9 +1,8 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
 
-    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
-        <item name="windowActionBar">false</item>
-        <item name="windowNoTitle">true</item>
-        <item name="colorPrimaryDark">@color/ios_background</item> <!-- main_background-->
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimaryDark">@color/ios_background</item>
+        <item name="android:statusBarColor">@color/ios_background</item>
         <item name="android:windowBackground">@color/ios_background</item>
         <item name="android:textColor">@color/text_color</item>
         <item name="android:windowLightStatusBar">true</item>

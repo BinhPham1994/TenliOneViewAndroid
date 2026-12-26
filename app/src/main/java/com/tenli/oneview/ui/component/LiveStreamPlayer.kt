@@ -6,8 +6,7 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Videocam
+import com.tenli.oneview.ui.theme.LucideIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -380,7 +379,7 @@ fun LiveStreamPlayer(
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Videocam,
+                            imageVector = LucideIcons.Video,
                             contentDescription = if (isEn) "Playback error" else "Lỗi phát",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.size(spacing.iconExtraLarge)

@@ -20,9 +20,15 @@ object ThemeManager {
     private val _themeModeFlow = MutableStateFlow(MODE_SYSTEM)
     val themeModeFlow: StateFlow<Int> = _themeModeFlow.asStateFlow()
 
+    fun prefetch(context: Context) {
+        if (prefs == null) {
+            prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }
+    }
+
     fun init(context: Context) {
-        val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs = p
+        val p = prefs ?: context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .also { prefs = it }
         _themeModeFlow.value = p.getInt(KEY_THEME_MODE, MODE_SYSTEM)
     }
 

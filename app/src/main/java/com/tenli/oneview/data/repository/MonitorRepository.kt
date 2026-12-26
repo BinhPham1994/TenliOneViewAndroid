@@ -31,10 +31,12 @@ import retrofit2.Response
  */
 class MonitorRepository(
     private val context: Context,
-    private val vmsApi: VmsApi = ApiProvider.vmsApi,
-    private val eventApi: EventApi = ApiProvider.eventApi
+    private val vmsApiProvider: () -> VmsApi = { ApiProvider.vmsApi },
+    private val eventApiProvider: () -> EventApi = { ApiProvider.eventApi }
 ) {
     private val appContext: Context = context.applicationContext
+    private val vmsApi: VmsApi get() = vmsApiProvider()
+    private val eventApi: EventApi get() = eventApiProvider()
 
     val snapshotUpdates: SharedFlow<Pair<Int, String>>
         get() = MonitorCacheManager.snapshotUpdates

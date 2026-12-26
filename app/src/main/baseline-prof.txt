@@ -1,0 +1,50 @@
+# Baseline Profile cho luồng khởi động (Cold Start -> Frame 1) của Tenli OneView.
+# AGP tự động biên dịch file này thành baseline.prof / baseline.profm trong bản Release APK/AAB,
+# giúp ART biên dịch sẵn (AOT) các class & method mở app thay vì interpret/JIT ở lần mở đầu tiên.
+
+# Application, DI container & MainActivity
+Lcom/tenli/oneview/TenliApp;
+Lcom/tenli/oneview/TenliApp$**;
+HSPLcom/tenli/oneview/TenliApp;->**(**)**
+HSPLcom/tenli/oneview/TenliApp$**;->**(**)**
+Lcom/tenli/oneview/di/**;
+HSPLcom/tenli/oneview/di/**;->**(**)**
+Lcom/tenli/oneview/main/**;
+HSPLcom/tenli/oneview/main/**;->**(**)**
+
+# Splash, Navigation & Theme (chạy trực tiếp ở Frame 1)
+Lcom/tenli/oneview/ui/features/splash/**;
+HSPLcom/tenli/oneview/ui/features/splash/**;->**(**)**
+Lcom/tenli/oneview/ui/navigation/**;
+HSPLcom/tenli/oneview/ui/navigation/**;->**(**)**
+Lcom/tenli/oneview/ui/theme/**;
+HSPLcom/tenli/oneview/ui/theme/**;->**(**)**
+
+# Màn hình chính, Trang chủ & Đăng nhập (Frame 1)
+Lcom/tenli/oneview/ui/features/main/**;
+HSPLcom/tenli/oneview/ui/features/main/**;->**(**)**
+Lcom/tenli/oneview/ui/features/home/**;
+HSPLcom/tenli/oneview/ui/features/home/**;->**(**)**
+Lcom/tenli/oneview/ui/features/auth/login/**;
+HSPLcom/tenli/oneview/ui/features/auth/login/**;->**(**)**
+
+# Component & Utils dùng ở Frame 1
+Lcom/tenli/oneview/ui/component/**;
+HSPLcom/tenli/oneview/ui/component/**;->**(**)**
+Lcom/tenli/oneview/ui/utils/LocaleManager;
+Lcom/tenli/oneview/ui/utils/AiTypeHelper;
+Lcom/tenli/oneview/ui/utils/AiTypeHelper$**;
+Lcom/tenli/oneview/ui/utils/PermissionUtils;
+Lcom/tenli/oneview/ui/utils/PermissionUtils$**;
+HSPLcom/tenli/oneview/ui/utils/LocaleManager;->**(**)**
+HSPLcom/tenli/oneview/ui/utils/AiTypeHelper;->**(**)**
+HSPLcom/tenli/oneview/ui/utils/PermissionUtils;->**(**)**
+
+# Phiên đăng nhập, Cache cục bộ & Network Monitor
+Lcom/tenli/oneview/data/local/**;
+HSPLcom/tenli/oneview/data/local/**;->**(**)**
+Lcom/tenli/oneview/util/NetworkMonitor;
+Lcom/tenli/oneview/util/NetworkMonitor$**;
+HSPLcom/tenli/oneview/util/NetworkMonitor;->**(**)**
+Lcom/tenli/oneview/firebase/FcmTokenManager;
+HSPLcom/tenli/oneview/firebase/FcmTokenManager;->init(**)**

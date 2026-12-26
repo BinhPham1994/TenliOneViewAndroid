@@ -38,12 +38,16 @@ import retrofit2.Response
  */
 class DashboardRepository(
     private val context: Context,
-    private val vmsApi: VmsApi = ApiProvider.vmsApi,
-    private val eventApi: EventApi = ApiProvider.eventApi,
-    private val bsApi: BsApi = ApiProvider.bsApi,
-    private val aiApi: AiApi = ApiProvider.fastAiApi
+    private val vmsApiProvider: () -> VmsApi = { ApiProvider.vmsApi },
+    private val eventApiProvider: () -> EventApi = { ApiProvider.eventApi },
+    private val bsApiProvider: () -> BsApi = { ApiProvider.bsApi },
+    private val aiApiProvider: () -> AiApi = { ApiProvider.fastAiApi }
 ) {
     private val appContext: Context = context.applicationContext
+    private val vmsApi: VmsApi get() = vmsApiProvider()
+    private val eventApi: EventApi get() = eventApiProvider()
+    private val bsApi: BsApi get() = bsApiProvider()
+    private val aiApi: AiApi get() = aiApiProvider()
 
     fun isListViewMode(): Boolean =
         GlobalData.preferences.getString(PREF_VIEW_MODE, "list") != "grid"

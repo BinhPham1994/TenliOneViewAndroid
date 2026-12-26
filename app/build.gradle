@@ -74,25 +74,23 @@ dependencies {
     implementation "androidx.compose.runtime:runtime:$compose_version"
 
     implementation "androidx.compose.material3:material3:1.4.0"
-    implementation "androidx.compose.material:material-icons-core"
-    implementation "androidx.compose.material:material-icons-extended:1.7.8"
 
     // 2. Firebase (Dùng BOM để tự quản lý version nội bộ)
     implementation platform('com.google.firebase:firebase-bom:34.11.0')
     implementation 'com.google.firebase:firebase-messaging'
     implementation 'com.google.firebase:firebase-crashlytics'
-    implementation 'com.google.firebase:firebase-analytics'
 
     // 3. UI Components & System
     implementation 'com.google.android.material:material:1.13.0'
     implementation 'androidx.core:core-splashscreen:1.2.0'
+    implementation 'androidx.activity:activity-ktx:1.8.2'
+    implementation 'androidx.activity:activity-compose:1.8.2'
 
     // 4. Architecture Components (Lifecycle, Navigation, Coroutines)
     def lifecycle_version = "2.10.0"
     implementation "androidx.lifecycle:lifecycle-viewmodel-ktx:$lifecycle_version"
     implementation "androidx.lifecycle:lifecycle-viewmodel-compose:$lifecycle_version"
     implementation "androidx.lifecycle:lifecycle-runtime-compose:$lifecycle_version"
-    implementation "androidx.navigation:navigation-compose:2.9.7"
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
 
     // 5. Network & API

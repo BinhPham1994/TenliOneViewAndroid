@@ -33,11 +33,14 @@ import retrofit2.Response
  */
 class EventRepository(
     private val context: Context,
-    private val eventApi: EventApi = ApiProvider.eventApi,
-    private val vmsApi: VmsApi = ApiProvider.vmsApi,
-    private val bsApi: BsApi = ApiProvider.bsApi
+    private val eventApiProvider: () -> EventApi = { ApiProvider.eventApi },
+    private val vmsApiProvider: () -> VmsApi = { ApiProvider.vmsApi },
+    private val bsApiProvider: () -> BsApi = { ApiProvider.bsApi }
 ) {
     private val appContext: Context = context.applicationContext
+    private val eventApi: EventApi get() = eventApiProvider()
+    private val vmsApi: VmsApi get() = vmsApiProvider()
+    private val bsApi: BsApi get() = bsApiProvider()
 
     fun isListViewMode(): Boolean =
         GlobalData.preferences.getString(PREF_VIEW_MODE, VIEW_MODE_LIST) != VIEW_MODE_GRID

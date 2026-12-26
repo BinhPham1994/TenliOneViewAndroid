@@ -180,7 +180,7 @@ object UserPermissionManager {
         val rawJson = prefs.getString(AiTypeHelper.PREF_MODULES_CONFIG_JSON, null)?.trim()
         if (rawJson.isNullOrEmpty() || !rawJson.startsWith("{")) return null
         val parsed = runCatching {
-            LoginAuthClient.gson.fromJson(rawJson, ModulesConfigModel::class.java)
+            GlobalData.sessionGson.fromJson(rawJson, ModulesConfigModel::class.java)
         }.getOrNull()?.takeIf { it.isValidConfig() }
         if (parsed != null) {
             AiTypeHelper.updateModulesConfig(parsed)

@@ -36,9 +36,11 @@ import retrofit2.Response
 
 class AuthRepository(
     private val context: Context,
-    private val vmsApi: VmsApi = ApiProvider.vmsApi,
-    private val bsApi: BsApi = ApiProvider.bsApi
+    private val vmsApiProvider: () -> VmsApi = { ApiProvider.vmsApi },
+    private val bsApiProvider: () -> BsApi = { ApiProvider.bsApi }
 ) {
+    private val vmsApi: VmsApi get() = vmsApiProvider()
+    private val bsApi: BsApi get() = bsApiProvider()
 
     suspend fun loginVms(domain: String, request: LogInModel): Result<LoginResponseData?> {
         val candidates = buildCandidateDomains(domain)
@@ -194,7 +196,6 @@ class AuthRepository(
         MonitorCacheManager.clearInMemorySync()
         PermissionUtils.resetCallPermissionRequirement()
         runCatching { NotificationManagerCompat.from(appContext).cancelAll() }
-        runCatching { WorkManager.getInstance(appContext).cancelUniqueWork(KEEP_ALIVE_WORK_NAME) }
 
         val prefs = GlobalData.preferences
         val rawDomainKey = snapshot.domain.trim().lowercase()
@@ -236,6 +237,7 @@ class AuthRepository(
         try {
             withContext(NonCancellable + Dispatchers.IO) {
                 if (UserSession.accessToken.isEmpty()) {
+                    runCatching { WorkManager.getInstance(appContext).cancelUniqueWork(KEEP_ALIVE_WORK_NAME) }
                     HomeCacheManager.clearCache(appContext)
                     EventCacheManager.clearCache(appContext)
                     MonitorCacheManager.clearCache(appContext)

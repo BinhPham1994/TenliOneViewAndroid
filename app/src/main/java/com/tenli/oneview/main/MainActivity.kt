@@ -30,8 +30,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -108,6 +106,7 @@ class MainActivity : ComponentActivity() {
 
     private val appUpdateManager: AppUpdateManager by lazy { AppUpdateManagerFactory.create(this) }
     private var updateRetryCount = 0
+    private var hasCompletedInitialResume = false
 
     /** Kết quả flow cập nhật IMMEDIATE: tránh lặp vô hạn nếu Play Store lỗi (RESULT_IN_APP_UPDATE_FAILED). */
     private val updateLauncher = registerForActivityResult(
@@ -137,20 +136,27 @@ class MainActivity : ComponentActivity() {
         enableAppEdgeToEdge()
 
         super.onCreate(savedInstanceState)
-        (application as? TenliApp)?.preloadUiCachesIfNeeded()
+        val tenliApp = application as? TenliApp
+        tenliApp?.preloadHomeCacheIfNeeded()
 
         splashScreen.setKeepOnScreenCondition {
             splashViewModel.uiState.value.destination is SplashDestination.Loading
         }
 
-        // Chỉ kiểm tra cập nhật ở lần tạo đầu (không lặp lại khi recreate do đổi ngôn ngữ)
-        if (savedInstanceState == null) {
+        // Chỉ xử lý intent & kiểm tra cập nhật ở lần tạo đầu (không lặp lại khi recreate do đổi ngôn ngữ)
+        val isInitialCreate = savedInstanceState == null
+        if (isInitialCreate) {
             intent.cancelOriginNotificationIfPresent(this)
             intent.extractEventId()?.let { rawId ->
                 pendingEventNav = PendingEventNav(eventId = rawId, isColdStart = true)
             }
-            // Hoãn kiểm tra cập nhật Play Store sang sau khi Frame 1 đã hiển thị để không chặn mở app
-            window.decorView.post { checkUpdate() }
+        }
+        // Hoãn tác vụ nền sau Frame 1 (WorkManager, cache tab phụ, kiểm tra cập nhật Play Store) để Splash đóng nhanh nhất
+        window.decorView.post {
+            tenliApp?.runPostFirstFrameStartup()
+            if (isInitialCreate) {
+                checkUpdate()
+            }
         }
 
         setContent {
@@ -217,7 +223,13 @@ class MainActivity : ComponentActivity() {
         if (EventBus.consumePendingUnauthorized()) {
             splashViewModel.logout()
         }
-        // Tiếp tục flow cập nhật IMMEDIATE nếu đang dở (vd. người dùng thoát app giữa chừng)
+        // Tránh khởi tạo Play Core AppUpdateManager (IPC) đồng bộ ngay trước Frame 1 ở lần mở đầu tiên;
+        // lần đầu đã được xử lý trong `decorView.post { checkUpdate() }` sau Frame 1.
+        if (!hasCompletedInitialResume) {
+            hasCompletedInitialResume = true
+            return
+        }
+        // Tiếp tục flow cập nhật IMMEDIATE nếu đang dở (vd. người dùng thoát app giữa chừng rồi quay lại)
         appUpdateManager.appUpdateInfo.addOnSuccessListener(this) { info ->
             if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
                 startImmediateUpdate(info)
@@ -227,7 +239,9 @@ class MainActivity : ComponentActivity() {
 
     private fun checkUpdate() {
         appUpdateManager.appUpdateInfo.addOnSuccessListener(this) { info ->
-            if (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+            val availability = info.updateAvailability()
+            if ((availability == UpdateAvailability.UPDATE_AVAILABLE ||
+                    availability == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) &&
                 info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)
             ) {
                 startImmediateUpdate(info)
@@ -570,7 +584,7 @@ private fun batteryDescription(isEn: Boolean, strongColor: Color): AnnotatedStri
 fun PermissionExplanationDialog(
     title: String,
     description: AnnotatedString,
-    icon: ImageVector = Icons.Default.Notifications,
+    icon: ImageVector = LucideIcons.Bell,
     isMandatory: Boolean = false,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit

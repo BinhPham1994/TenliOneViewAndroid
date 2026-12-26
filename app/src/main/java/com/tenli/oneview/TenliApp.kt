@@ -6,8 +6,8 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Bundle
-import androidx.appcompat.app.AppCompatDelegate
-import androidx.core.os.LocaleListCompat
+import android.util.Log
+import androidx.work.Configuration
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
@@ -41,14 +41,20 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-class TenliApp : Application(), ImageLoaderFactory {
+class TenliApp : Application(), ImageLoaderFactory, Configuration.Provider {
 
     lateinit var container: AppContainer
 
     /** Scope sống cùng tiến trình cho các tác vụ nền ngắn (preload cache, tải ảnh thông báo...) */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val uiCachesPreloaded = AtomicBoolean(false)
+    private val homeCachePreloaded = AtomicBoolean(false)
+    private val postFirstFrameStarted = AtomicBoolean(false)
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setMinimumLoggingLevel(if (BuildConfig.DEBUG) Log.INFO else Log.ERROR)
+            .build()
 
     override fun newImageLoader(): ImageLoader {
         val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -82,26 +88,45 @@ class TenliApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // Kích hoạt đọc song song cả 3 file SharedPreferences ở luồng nền của hệ điều hành ngay từ đầu
+        // để giảm thời gian chờ đọc đĩa tuần tự trên Main Thread trước Frame 1.
+        val homePrefs = getSharedPreferences(AppKeys.KEY_HOME_APP, MODE_PRIVATE)
+        ThemeManager.prefetch(this)
+        LocaleManager.prefetch(this)
+
         NetworkMonitor.init(this)
         container = DefaultAppContainer(this)
         ThemeManager.init(this)
+        LocaleManager.getLocale(this)
 
-        val desiredLang = LocaleManager.getLocale(this)
-        val currentTags = AppCompatDelegate.getApplicationLocales().toLanguageTags()
-        if (!currentTags.equals(desiredLang, ignoreCase = true)) {
-            AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(desiredLang))
-        }
-
-        GlobalData.apply {
-            preferences = getSharedPreferences(AppKeys.KEY_HOME_APP, MODE_PRIVATE)
-            gson = LoginAuthClient.gson
-        }
-        // Khôi phục ngay phiên đăng nhập vào RAM (< 0.2ms) để SplashViewModel mở thẳng vào Main ở Frame 1
-        runCatching { UserSession.ensureRestored(GlobalData.preferences) }
+        GlobalData.preferences = homePrefs
+        // Khôi phục ngay phiên đăng nhập vào RAM bằng sessionGson gọn nhẹ (không nạp OkHttp/Retrofit/LoginAuthClient)
+        runCatching { UserSession.ensureRestored(homePrefs) }
 
         FcmTokenManager.init(this)
+        registerActivityLifecycleCallbacks(ForegroundTracker())
+    }
 
-        val shouldRunKeepAlive = UserSession.accessToken.isNotEmpty() &&
+    /**
+     * Chỉ nạp sẵn cache của tab Trang chủ (màn hình hiển thị ngay ở Frame 1) khi mở [com.tenli.oneview.main.MainActivity]
+     * để tránh tranh chấp CPU/I/O đĩa với quá trình dựng Frame 1; các cache tab phụ và tác vụ nền
+     * sẽ chạy ngay sau khi Frame 1 đã hiển thị trong [runPostFirstFrameStartup].
+     */
+    fun preloadHomeCacheIfNeeded() {
+        if (UserSession.accessToken.isEmpty() || UserSession.userData == null) return
+        if (!homeCachePreloaded.compareAndSet(false, true)) return
+        appScope.launch { runCatching { HomeCacheManager.preloadDefaultCache(this@TenliApp) } }
+    }
+
+    /**
+     * Chạy 1 lần sau khi Frame 1 của [com.tenli.oneview.main.MainActivity] đã vẽ xong:
+     * tạo kênh thông báo, đồng bộ KeepAliveWorker (khởi tạo WorkManager on-demand trên IO thread)
+     * và nạp sẵn cache đĩa cho các tab phụ (Sự kiện / Trực tiếp).
+     */
+    fun runPostFirstFrameStartup() {
+        if (!postFirstFrameStarted.compareAndSet(false, true)) return
+        val hasSession = UserSession.accessToken.isNotEmpty() && UserSession.userData != null
+        val shouldRunKeepAlive = hasSession &&
             runCatching { GlobalData.preferences.getBoolean(PREF_PUSH_NOTIFICATIONS_ENABLED, true) }
                 .getOrDefault(true)
 
@@ -109,20 +134,10 @@ class TenliApp : Application(), ImageLoaderFactory {
             runCatching { NotificationChannels.createAll(this@TenliApp) }
             TenliApp.syncKeepAliveWorker(this@TenliApp, shouldRunKeepAlive)
         }
-
-        registerActivityLifecycleCallbacks(ForegroundTracker())
-    }
-
-    /**
-     * Chỉ pre-warm các cache UI từ đĩa lên RAM khi mở [com.tenli.oneview.main.MainActivity] và đã có phiên đăng nhập,
-     * tránh tốn RAM/CPU/I/O khi tiến trình chỉ được hệ thống đánh thức ngầm bởi FCM hay WorkManager.
-     */
-    fun preloadUiCachesIfNeeded() {
-        if (UserSession.accessToken.isEmpty() || UserSession.userData == null) return
-        if (!uiCachesPreloaded.compareAndSet(false, true)) return
-        appScope.launch { runCatching { HomeCacheManager.preloadDefaultCache(this@TenliApp) } }
-        appScope.launch { runCatching { EventCacheManager.preloadDefaultCache(this@TenliApp) } }
-        appScope.launch { runCatching { MonitorCacheManager.preloadDefaultCache(this@TenliApp) } }
+        if (hasSession) {
+            appScope.launch { runCatching { EventCacheManager.preloadDefaultCache(this@TenliApp) } }
+            appScope.launch { runCatching { MonitorCacheManager.preloadDefaultCache(this@TenliApp) } }
+        }
     }
 
     fun syncKeepAliveWorker(context: Context, enabled: Boolean) {
@@ -132,14 +147,29 @@ class TenliApp : Application(), ImageLoaderFactory {
     /**
      * Theo dõi app foreground/background (đếm số Activity đang started) để WebSocket chỉ chạy khi người dùng
      * đang mở app → giảm đáng kể pin/nhiệt khi app ở nền.
+     * Lần cold-start đầu tiên hoãn sang sau Frame 1 (`decorView.post`) để không khởi tạo WebSocketManager
+     * trong `onStart()` trước khi Splash đóng.
      * Bỏ qua [CallComingActivity] để màn cuộc gọi cảnh báo không vô tình đánh thức toàn bộ WebSocket nền.
      */
     private inner class ForegroundTracker : ActivityLifecycleCallbacks {
         private var startedCount = 0
+        private var hasNotifiedFirstForeground = false
 
         override fun onActivityStarted(activity: Activity) {
             if (activity is CallComingActivity) return
             if (startedCount++ == 0) {
+                if (!hasNotifiedFirstForeground) {
+                    hasNotifiedFirstForeground = true
+                    val decorView = activity.window?.decorView
+                    if (decorView != null) {
+                        decorView.post {
+                            if (startedCount > 0) {
+                                container.webSocketManager.onAppForegroundChanged(true)
+                            }
+                        }
+                        return
+                    }
+                }
                 container.webSocketManager.onAppForegroundChanged(true)
             }
         }

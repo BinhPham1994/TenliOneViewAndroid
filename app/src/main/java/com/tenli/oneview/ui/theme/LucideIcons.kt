@@ -1964,5 +1964,87 @@ object LucideIcons {
             }
         }
     }
+
+    val Zap: ImageVector by lazy {
+        lucideVector("LucideZap") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z
+                moveTo(13f, 2f)
+                lineTo(3f, 14f)
+                horizontalLineTo(12f)
+                lineTo(11f, 22f)
+                lineTo(21f, 10f)
+                horizontalLineTo(12f)
+                close()
+            }
+        }
+    }
+
+    val ZapOff: ImageVector by lazy {
+        lucideVector("LucideZapOff") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // M10.513 4.856 13.12 2.17a.5.5 0 0 1 .86.46l-1.377 4.317
+                moveTo(10.513f, 4.856f)
+                lineTo(13.12f, 2.17f)
+                arcTo(0.5f, 0.5f, 0f, false, true, 13.98f, 2.63f)
+                lineTo(12.603f, 6.947f)
+                // M15.656 10H20a1 1 0 0 1 .78 1.63l-1.72 1.773
+                moveTo(15.656f, 10f)
+                horizontalLineTo(20f)
+                arcTo(1f, 1f, 0f, false, true, 20.78f, 11.63f)
+                lineTo(19.06f, 13.403f)
+                // M16.273 16.273 10.88 21.83a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14H4a1 1 0 0 1-.78-1.63l4.507-4.643
+                moveTo(16.273f, 16.273f)
+                lineTo(10.88f, 21.83f)
+                arcTo(0.5f, 0.5f, 0f, false, true, 10.02f, 21.37f)
+                lineTo(11.94f, 15.35f)
+                arcTo(1f, 1f, 0f, false, false, 11f, 14f)
+                horizontalLineTo(4f)
+                arcTo(1f, 1f, 0f, false, true, 3.22f, 12.37f)
+                lineTo(7.727f, 7.727f)
+                // m2 2 20 20
+                moveTo(2f, 2f)
+                lineTo(22f, 22f)
+            }
+        }
+    }
+
+    val ShieldCheck: ImageVector by lazy {
+        lucideVector("LucideShieldCheck") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z
+                moveTo(20f, 13f)
+                curveTo(20f, 18f, 16.5f, 20.5f, 12.34f, 21.95f)
+                arcTo(1f, 1f, 0f, false, true, 11.67f, 21.94f)
+                curveTo(7.5f, 20.5f, 4f, 18f, 4f, 13f)
+                verticalLineTo(6f)
+                arcTo(1f, 1f, 0f, false, true, 5f, 5f)
+                curveTo(7f, 5f, 9.5f, 3.8f, 11.24f, 2.28f)
+                arcTo(1.17f, 1.17f, 0f, false, true, 12.76f, 2.28f)
+                curveTo(14.51f, 3.81f, 17f, 5f, 19f, 5f)
+                arcTo(1f, 1f, 0f, false, true, 20f, 6f)
+                close()
+                // m9 12 2 2 4-4
+                moveTo(9f, 12f)
+                lineTo(11f, 14f)
+                lineTo(15f, 10f)
+            }
+        }
+    }
 }
 

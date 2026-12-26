@@ -2,7 +2,6 @@ package com.tenli.oneview.ui.navigation
 
 import android.app.Application
 import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
@@ -34,9 +33,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewmodel.MutableCreationExtras
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
 import com.tenli.oneview.ui.features.event.detail.EventDetailScreen
 import com.tenli.oneview.ui.features.main.MainScreen
 import kotlinx.coroutines.delay
@@ -103,7 +99,6 @@ fun AppNavigation(
     // Session-scoped ViewModelStoreOwner: tự động clear toàn bộ Main/Home/Event/Monitor ViewModel khi đăng xuất / 401
     val sessionStoreOwner = rememberScopedViewModelStoreOwner()
     CompositionLocalProvider(LocalViewModelStoreOwner provides sessionStoreOwner) {
-        val navController = rememberNavController()
         val lifecycleOwner = LocalLifecycleOwner.current
         var activeEventDetailId by rememberSaveable { mutableStateOf<Int?>(null) }
         var lastEventDetailId by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -184,24 +179,15 @@ fun AppNavigation(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            NavHost(navController = navController, startDestination = "main") {
-                composable(
-                    route = "main",
-                    popEnterTransition = { EnterTransition.None }
-                ) {
-                    CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
-                        MainScreen(
-                            onLogoutRequest = onLogoutRequest,
-                            isOverlayCovered = isMainScreenCovered,
-                            onNavigateToEventDetail = { eventId ->
-                                skipExitAnimation = false
-                                lastEventDetailId = eventId
-                                activeEventDetailId = eventId
-                            }
-                        )
-                    }
+            MainScreen(
+                onLogoutRequest = onLogoutRequest,
+                isOverlayCovered = isMainScreenCovered,
+                onNavigateToEventDetail = { eventId ->
+                    skipExitAnimation = false
+                    lastEventDetailId = eventId
+                    activeEventDetailId = eventId
                 }
-            }
+            )
 
             // Overlay EventDetailScreen directly on top of MainScreen so the previous screen
             // remains rendered and visible underneath when swiping down to dismiss.

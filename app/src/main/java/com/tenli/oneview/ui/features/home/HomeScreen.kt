@@ -340,20 +340,14 @@ fun HomeScreen(
                     }
                 }
 
-                // 2. 2x2 Stat Grid matching MobileHomePage.vue + tiêu đề "Tổng quan hôm nay"
+                // 2. 2x2 Stat Grid matching MobileHomePage.vue + tiêu đề "Tổng quan"
                 item(key = "home_stat_grid", contentType = "stat_grid") {
                     val totalCameras = uiState.totalCamerasCount
                     val hasOfflineCameras = totalCameras > 0 && uiState.onlineCamerasCount < totalCameras
 
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        val overviewTitle = when (uiState.selectedFilter) {
-                            TimeFilter.TODAY -> if (isEn) "Today's overview" else "Tổng quan hôm nay"
-                            TimeFilter.YESTERDAY -> if (isEn) "Yesterday's overview" else "Tổng quan hôm qua"
-                            TimeFilter.LAST_7_DAYS -> if (isEn) "Last 7 days overview" else "Tổng quan 7 ngày qua"
-                            TimeFilter.CUSTOM_DATE, TimeFilter.CUSTOM_RANGE -> if (isEn) "Overview" else "Tổng quan"
-                        }
                         MobileSectionHeader(
-                            title = overviewTitle
+                            title = if (isEn) "Overview" else "Tổng quan"
                         )
 
                         Column(
@@ -524,7 +518,8 @@ private fun HomeRecentEventsCarouselSection(
     Column(modifier = Modifier.fillMaxWidth()) {
         MobileSectionHeader(
             title = if (isEn) "Latest events" else "Sự kiện mới nhất",
-            actionText = if (isEn) "View all" else "Xem tất cả",
+            actionText = if (isEn) "All" else "Tất cả",
+            actionColor = colors.textMuted,
             onActionClick = onViewAllClick
         )
 
@@ -873,7 +868,8 @@ private fun HomeFavoriteCamerasSection(
     ) {
         MobileSectionHeader(
             title = if (isEn) "Favorite cameras" else "Camera yêu thích",
-            actionText = if (isEn) "View all" else "Xem tất cả",
+            actionText = if (isEn) "All" else "Tất cả",
+            actionColor = MaterialTheme.appColors.textMuted,
             onActionClick = onViewAllClick
         )
 
@@ -1134,7 +1130,8 @@ private fun HomeAiModuleEventsShelf(
     ) {
         MobileSectionHeader(
             title = if (isEn) item.labelEn else item.labelVi,
-            actionText = if (isEn) "View all" else "Xem tất cả",
+            actionText = if (isEn) "All" else "Tất cả",
+            actionColor = colors.textMuted,
             onTitleClick = openModuleEvents,
             onActionClick = openModuleEvents
         )
@@ -1271,7 +1268,7 @@ private fun HomeAiModuleEventsShelf(
                                 }
                                 Spacer(modifier = Modifier.height(spacing.space8))
                                 Text(
-                                    text = if (isEn) "View all" else "Xem tất cả",
+                                    text = if (isEn) "All" else "Tất cả",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.textTitle,

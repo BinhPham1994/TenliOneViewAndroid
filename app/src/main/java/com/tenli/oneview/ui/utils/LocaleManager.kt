@@ -20,6 +20,12 @@ object LocaleManager {
     private val _languageFlow = MutableStateFlow("vi")
     val languageFlow: StateFlow<String> = _languageFlow.asStateFlow()
 
+    fun prefetch(context: Context) {
+        if (cachedLocale == null) {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }
+    }
+
     fun getLocale(context: Context): String {
         cachedLocale?.let {
             if (_languageFlow.value != it) _languageFlow.value = it
