@@ -66,6 +66,7 @@ object AiTypeHelper {
     private data class PermissionSnapshot(
         val currentModulesConfig: ModulesConfigModel?,
         val isProjectModuleRestricted: Boolean,
+        val projectModules: List<AiModuleOption>,
         val activeModules: List<AiModuleOption>,
         val enabledAiTypesLower: Set<String>,
         val aliasLookup: Map<String, String>
@@ -282,6 +283,19 @@ object AiTypeHelper {
 
     private val catalogModules: List<AiModuleOption> = defaultModules + heatmapModule
 
+    /**
+     * Toàn bộ 28 bài toán AI theo đúng thứ tự `TAB_CONFIG.business.modules` trong `tenli-oneview`
+     * (dùng cho màn hình "Có thể bạn quan tâm" hiển thị đầy đủ bài đã cấp và chưa cấp License).
+     */
+    val productShowcaseModules: List<AiModuleOption> = buildList {
+        defaultModules.forEach { mod ->
+            add(mod)
+            if (mod.key == "Crowd") {
+                add(heatmapModule)
+            }
+        }
+    }
+
     private val DEFAULT_MODULE_NAME_MAP: Map<String, String> = mapOf(
         "face" to "FaceID",
         "lpr" to "LPR",
@@ -337,6 +351,7 @@ object AiTypeHelper {
     private var permissionSnapshot: PermissionSnapshot = PermissionSnapshot(
         currentModulesConfig = null,
         isProjectModuleRestricted = false,
+        projectModules = defaultModules,
         activeModules = defaultModules,
         enabledAiTypesLower = defaultEnabledAiTypesLower,
         aliasLookup = defaultAliasLookup
@@ -347,6 +362,10 @@ object AiTypeHelper {
 
     val isProjectModuleRestricted: Boolean
         get() = permissionSnapshot.isProjectModuleRestricted
+
+    /** Danh sách bài AI đã được cấp License ở cấp dự án (từ `modules-config.json`, trước khi lọc theo quyền user). */
+    val projectModules: List<AiModuleOption>
+        get() = permissionSnapshot.projectModules
 
     val activeModules: List<AiModuleOption>
         get() = permissionSnapshot.activeModules
@@ -475,6 +494,7 @@ object AiTypeHelper {
             permissionSnapshot = PermissionSnapshot(
                 currentModulesConfig = validConfig,
                 isProjectModuleRestricted = restricted,
+                projectModules = projectModules,
                 activeModules = emptyList(),
                 enabledAiTypesLower = emptySet(),
                 aliasLookup = aliasLookup
@@ -514,6 +534,7 @@ object AiTypeHelper {
             permissionSnapshot = PermissionSnapshot(
                 currentModulesConfig = validConfig,
                 isProjectModuleRestricted = restricted,
+                projectModules = projectModules,
                 activeModules = projectModules,
                 enabledAiTypesLower = projectEnabledTypesLower,
                 aliasLookup = aliasLookup
@@ -555,6 +576,7 @@ object AiTypeHelper {
             permissionSnapshot = PermissionSnapshot(
                 currentModulesConfig = validConfig,
                 isProjectModuleRestricted = restricted,
+                projectModules = projectModules,
                 activeModules = filteredModules,
                 enabledAiTypesLower = filteredEnabledLower,
                 aliasLookup = aliasLookup
@@ -563,6 +585,7 @@ object AiTypeHelper {
             permissionSnapshot = PermissionSnapshot(
                 currentModulesConfig = validConfig,
                 isProjectModuleRestricted = restricted,
+                projectModules = projectModules,
                 activeModules = projectModules,
                 enabledAiTypesLower = projectEnabledTypesLower,
                 aliasLookup = aliasLookup
@@ -575,6 +598,7 @@ object AiTypeHelper {
         permissionSnapshot = PermissionSnapshot(
             currentModulesConfig = null,
             isProjectModuleRestricted = false,
+            projectModules = emptyList(),
             activeModules = emptyList(),
             enabledAiTypesLower = emptySet(),
             aliasLookup = defaultAliasLookup

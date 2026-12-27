@@ -109,12 +109,23 @@ object EventCacheManager {
         filter: TimeFilter,
         serviceId: Int?,
         aiType: String?,
-        cameraUuid: String? = null
+        cameraUuid: String? = null,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
     ): String {
         val servicePart = serviceId?.toString() ?: "all"
         val aiTypePart = aiType ?: "all"
         val cameraPart = cameraUuid ?: "all"
-        return "${TimeFilter.cacheKeyToken(filter)}_${servicePart}_${aiTypePart}_${cameraPart}"
+        val token = TimeFilter.cacheKeyToken(
+            filter = filter,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
+        return "${token}_${servicePart}_${aiTypePart}_${cameraPart}"
     }
 
     fun cacheInMemory(
@@ -181,10 +192,11 @@ object EventCacheManager {
         profiles: List<BsProfileModel>,
         groups: List<BsProfileGroupModel>
     ) {
+        val expectedGen = UserSession.sessionGeneration
         if (UserSession.accessToken.isEmpty()) return
         cacheProfilesInMemory(profiles, groups)
         withContext(Dispatchers.IO) {
-            if (UserSession.accessToken.isEmpty()) return@withContext
+            if (UserSession.accessToken.isEmpty() || UserSession.sessionGeneration != expectedGen) return@withContext
             val data = CachedProfilesData(
                 profiles = inMemoryProfiles,
                 groups = inMemoryProfileGroups,
@@ -245,9 +257,24 @@ object EventCacheManager {
         filter: TimeFilter,
         serviceId: Int?,
         aiType: String?,
-        cameraUuid: String? = null
+        cameraUuid: String? = null,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
     ): CachedEventData? {
-        return inMemoryDatasetCache.get(datasetCacheKey(filter, serviceId, aiType, cameraUuid))
+        return inMemoryDatasetCache.get(
+            datasetCacheKey(
+                filter = filter,
+                serviceId = serviceId,
+                aiType = aiType,
+                cameraUuid = cameraUuid,
+                customDateStartMs = customDateStartMs,
+                customDateEndMs = customDateEndMs,
+                customRangeFromMs = customRangeFromMs,
+                customRangeToMs = customRangeToMs
+            )
+        )
     }
 
     suspend fun preloadDefaultCache(context: Context) {
@@ -266,9 +293,23 @@ object EventCacheManager {
         filter: TimeFilter,
         serviceId: Int?,
         aiType: String?,
-        cameraUuid: String? = null
+        cameraUuid: String? = null,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
     ): File {
-        return File(context.cacheDir, "$EVENT_CACHE_PREFIX${datasetCacheKey(filter, serviceId, aiType, cameraUuid)}.json")
+        val key = datasetCacheKey(
+            filter = filter,
+            serviceId = serviceId,
+            aiType = aiType,
+            cameraUuid = cameraUuid,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
+        return File(context.cacheDir, "$EVENT_CACHE_PREFIX$key.json")
     }
 
     suspend fun saveEventData(
@@ -277,16 +318,45 @@ object EventCacheManager {
         serviceId: Int?,
         aiType: String?,
         data: CachedEventData,
-        cameraUuid: String? = null
+        cameraUuid: String? = null,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
     ) {
+        val expectedGen = UserSession.sessionGeneration
         if (UserSession.accessToken.isEmpty()) return
         val stamped = if (data.updatedAt > 0L) data else data.copy(updatedAt = System.currentTimeMillis())
-        inMemoryDatasetCache.put(datasetCacheKey(filter, serviceId, aiType, cameraUuid), stamped)
+        val key = datasetCacheKey(
+            filter = filter,
+            serviceId = serviceId,
+            aiType = aiType,
+            cameraUuid = cameraUuid,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
+        inMemoryDatasetCache.put(key, stamped)
         cacheInMemory(stamped.events, stamped.cameraList, stamped.aiServices)
         if (isCustomTimeFilter(filter)) return
         withContext(Dispatchers.IO) {
-            if (UserSession.accessToken.isEmpty()) return@withContext
-            JsonFileStore.write(gson, getCacheFile(context, filter, serviceId, aiType, cameraUuid), stamped)
+            if (UserSession.accessToken.isEmpty() || UserSession.sessionGeneration != expectedGen) return@withContext
+            JsonFileStore.write(
+                gson,
+                getCacheFile(
+                    context = context,
+                    filter = filter,
+                    serviceId = serviceId,
+                    aiType = aiType,
+                    cameraUuid = cameraUuid,
+                    customDateStartMs = customDateStartMs,
+                    customDateEndMs = customDateEndMs,
+                    customRangeFromMs = customRangeFromMs,
+                    customRangeToMs = customRangeToMs
+                ),
+                stamped
+            )
             JsonFileStore.pruneOldestMatching(context.cacheDir, MAX_DISK_CACHE_FILES) {
                 it.startsWith(EVENT_CACHE_PREFIX)
             }
@@ -343,16 +413,40 @@ object EventCacheManager {
         filter: TimeFilter,
         serviceId: Int?,
         aiType: String?,
-        cameraUuid: String? = null
+        cameraUuid: String? = null,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
     ): CachedEventData? {
-        val key = datasetCacheKey(filter, serviceId, aiType, cameraUuid)
+        val key = datasetCacheKey(
+            filter = filter,
+            serviceId = serviceId,
+            aiType = aiType,
+            cameraUuid = cameraUuid,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
         inMemoryDatasetCache.get(key)?.let { return it }
         if (isCustomTimeFilter(filter)) return null
+        val expectedGen = UserSession.sessionGeneration
 
         return withContext(Dispatchers.IO) {
             diskReadMutex.withLock {
                 inMemoryDatasetCache.get(key)?.let { return@withContext it }
-                val file = getCacheFile(context, filter, serviceId, aiType, cameraUuid)
+                val file = getCacheFile(
+                    context = context,
+                    filter = filter,
+                    serviceId = serviceId,
+                    aiType = aiType,
+                    cameraUuid = cameraUuid,
+                    customDateStartMs = customDateStartMs,
+                    customDateEndMs = customDateEndMs,
+                    customRangeFromMs = customRangeFromMs,
+                    customRangeToMs = customRangeToMs
+                )
                 // Tương thích ngược với file cache cũ không có hậu tố cameraPart
                 val targetFile = if (!file.exists() && cameraUuid == null) {
                     val sPart = serviceId?.toString() ?: "all"
@@ -363,6 +457,9 @@ object EventCacheManager {
                 }
 
                 JsonFileStore.read(gson, targetFile, CachedEventData::class.java)?.let { parsed ->
+                    if (UserSession.accessToken.isEmpty() || UserSession.sessionGeneration != expectedGen) {
+                        return@withContext null
+                    }
                     val rawEvents = parsed.events.orEmpty()
                     val filteredEvents = filterReportedFalseEvents(rawEvents)
                     val cleaned = if (filteredEvents === rawEvents) parsed else parsed.copy(events = filteredEvents)

@@ -57,6 +57,17 @@ class DashboardRepository(
     private val bsApi: BsApi get() = bsApiProvider()
     private val aiApi: AiApi get() = aiApiProvider()
 
+    fun getSelectedDashboardModuleKey(): String? =
+        GlobalData.preferences.getString(PREF_DASHBOARD_SELECTED_MODULE_KEY, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+    fun setSelectedDashboardModuleKey(moduleKey: String) {
+        GlobalData.preferences.edit {
+            putString(PREF_DASHBOARD_SELECTED_MODULE_KEY, moduleKey)
+        }
+    }
+
     fun isListViewMode(): Boolean =
         GlobalData.preferences.getString(PREF_VIEW_MODE, "list") != "grid"
 
@@ -66,14 +77,60 @@ class DashboardRepository(
         }
     }
 
-    fun getHomeDataInMemory(filter: TimeFilter, serviceId: Int?): CachedHomeData? =
-        HomeCacheManager.getHomeDataInMemory(filter, serviceId)
+    fun getHomeDataInMemory(
+        filter: TimeFilter,
+        serviceId: Int?,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
+    ): CachedHomeData? =
+        HomeCacheManager.getHomeDataInMemory(
+            filter = filter,
+            serviceId = serviceId,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
 
-    suspend fun getHomeData(filter: TimeFilter, serviceId: Int?): CachedHomeData? =
-        HomeCacheManager.getHomeData(appContext, filter, serviceId)
+    suspend fun getHomeData(
+        filter: TimeFilter,
+        serviceId: Int?,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
+    ): CachedHomeData? =
+        HomeCacheManager.getHomeData(
+            context = appContext,
+            filter = filter,
+            serviceId = serviceId,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
 
-    suspend fun saveHomeData(filter: TimeFilter, serviceId: Int?, data: CachedHomeData) {
-        HomeCacheManager.saveHomeData(appContext, filter, serviceId, data)
+    suspend fun saveHomeData(
+        filter: TimeFilter,
+        serviceId: Int?,
+        data: CachedHomeData,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
+    ) {
+        HomeCacheManager.saveHomeData(
+            context = appContext,
+            filter = filter,
+            serviceId = serviceId,
+            data = data,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
     }
 
     fun getCamerasInMemory(): List<CameraModel> =
@@ -109,6 +166,7 @@ class DashboardRepository(
     }
 
     suspend fun prewarmProfilesIfNeeded() {
+        val expectedGen = com.tenli.oneview.data.local.UserSession.sessionGeneration
         val needProfiles = AiTypeHelper.isAiTypeEnabled("logic-face") ||
             AiTypeHelper.isAiTypeEnabled("sensor-uniform-camera")
         if (!needProfiles) return
@@ -120,7 +178,9 @@ class DashboardRepository(
                 val groupsDeferred = async { safeApiCall { bsApi.getProfileGroupList() }.getOrNull()?.body().orEmpty() }
                 val profiles = profilesDeferred.await()
                 val groups = groupsDeferred.await()
-                if (profiles.isNotEmpty() || groups.isNotEmpty()) {
+                if ((profiles.isNotEmpty() || groups.isNotEmpty()) &&
+                    com.tenli.oneview.data.local.UserSession.sessionGeneration == expectedGen
+                ) {
                     EventCacheManager.saveProfilesCache(appContext, profiles, groups)
                 }
             }
@@ -244,6 +304,7 @@ class DashboardRepository(
         bsApi.getProfileGroupList()
 
     suspend fun getProfileListAll(): List<BsProfileModel> {
+        val expectedGen = com.tenli.oneview.data.local.UserSession.sessionGeneration
         val accumulated = ArrayList<BsProfileModel>()
         val seenKeys = HashSet<String>()
         var offset = 0
@@ -272,10 +333,12 @@ class DashboardRepository(
         if (accumulated.isEmpty()) {
             val fallback = safeApiCall { bsApi.getProfileList() }.getOrNull()?.body().orEmpty()
             if (fallback.isNotEmpty()) {
-                EventCacheManager.cacheProfilesInMemory(fallback, emptyList())
+                if (com.tenli.oneview.data.local.UserSession.sessionGeneration == expectedGen) {
+                    EventCacheManager.cacheProfilesInMemory(fallback, emptyList())
+                }
                 return fallback
             }
-        } else {
+        } else if (com.tenli.oneview.data.local.UserSession.sessionGeneration == expectedGen) {
             EventCacheManager.cacheProfilesInMemory(accumulated, emptyList())
         }
         return accumulated
@@ -348,6 +411,7 @@ class DashboardRepository(
         vmsApi.getCameraImageLink(cameraId)
 
     companion object {
+        const val PREF_DASHBOARD_SELECTED_MODULE_KEY = "dashboard_selected_ai_module_key"
         private const val PREF_VIEW_MODE = "mobile_event_view_mode"
         private const val PROFILE_FETCH_LIMIT = 1000
         private const val MAX_PROFILE_PAGES = 100

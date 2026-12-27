@@ -286,7 +286,7 @@ object AiDashboardDataUtils {
     fun buildChartBuckets(fromMs: Long, toMs: Long): DashboardChartBuckets {
         val startDay = startOfDayMs(fromMs)
         val endDay = startOfDayMs(toMs.coerceAtLeast(fromMs))
-        val diffDays = (((endDay - startDay) / DAY_MS).toInt() + 1).coerceAtLeast(1)
+        val diffDays = (kotlin.math.round((endDay - startDay).toDouble() / DAY_MS.toDouble()).toInt() + 1).coerceAtLeast(1)
 
         if (diffDays <= 1) {
             val labels = List(24) { h -> "%02d:00".format(Locale.US, h) }
@@ -819,8 +819,8 @@ object AiDashboardDataUtils {
             val cnt = item.count.toLong().coerceAtLeast(0L)
             when (item.label.trim().lowercase()) {
                 "all" -> total = cnt
-                "nouniform", "no_uniform", "no-uniform" -> noUniform = cnt
-                "nomask", "no_mask", "no-mask" -> noMask = cnt
+                "nouniform", "no_uniform", "no-uniform" -> noUniform += cnt
+                "nomask", "no_mask", "no-mask" -> noMask += cnt
             }
         }
         return UniformKpiCounts(total = total, noUniform = noUniform, noMask = noMask)

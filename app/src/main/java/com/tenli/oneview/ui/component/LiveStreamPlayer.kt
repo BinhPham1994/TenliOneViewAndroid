@@ -1,6 +1,11 @@
 package com.tenli.oneview.ui.component
 
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
+import android.view.PixelCopy
+import android.view.Surface
 import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
@@ -13,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,11 +52,19 @@ import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.ui.PlayerView
 import com.tenli.oneview.BuildConfig
 import com.tenli.oneview.data.local.MonitorCacheManager
-import com.tenli.oneview.data.local.UserSession
 import com.tenli.oneview.data.network.retrofit.LoginAuthClient
 import com.tenli.oneview.ui.theme.spacing
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
+
+/** Handler nền dùng chung cho [PixelCopy] chụp frame live mà không chặn Main thread. */
+private val liveFrameCopyHandler: Handler by lazy {
+    val thread = HandlerThread("LiveFramePixelCopy").apply {
+        isDaemon = true
+        start()
+    }
+    Handler(thread.looper)
+}
 
 /**
  * Shared OkHttpClient for WebSocket live video streams derived from [LoginAuthClient.baseClient]
@@ -84,6 +98,24 @@ private class NoSniffFragmentedMp4Extractor : Extractor {
     override fun release() = delegate.release()
 }
 
+private class LivePlayerResource(
+    val value: ExoPlayer,
+    private val onRelease: (captureCameraId: Int) -> Unit,
+    private val defaultCameraId: Int
+) : RememberObserver {
+    private var released = false
+
+    fun releaseOnce(captureCameraId: Int = defaultCameraId) {
+        if (released) return
+        released = true
+        onRelease(captureCameraId)
+    }
+
+    override fun onRemembered() = Unit
+    override fun onForgotten() = releaseOnce(defaultCameraId)
+    override fun onAbandoned() = releaseOnce(0)
+}
+
 /**
  * Native live stream player for WebSocket fMP4 streams (H.264 / H.265).
  *
@@ -104,6 +136,7 @@ fun LiveStreamPlayer(
     onErrorChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -126,41 +159,77 @@ fun LiveStreamPlayer(
     var isPlaying by remember(cameraId, wsUrl) { mutableStateOf(false) }
     var isError by remember(cameraId, wsUrl) { mutableStateOf(false) }
     var hasCapturedFrame by remember(cameraId, wsUrl) { mutableStateOf(false) }
+    val isCaptureInFlight = remember(cameraId, wsUrl) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val mainHandler = remember { Handler(android.os.Looper.getMainLooper()) }
     val hasPreparedOnce = remember(cameraId, wsUrl) { booleanArrayOf(false) }
     val playerViewHolder = remember(cameraId, wsUrl) { arrayOfNulls<PlayerView>(1) }
     val currentOnPlayingChange by rememberUpdatedState(onPlayingChange)
     val currentOnErrorChange by rememberUpdatedState(onErrorChange)
     val currentIsPaused by rememberUpdatedState(effectivePaused)
 
-    fun captureCurrentFrameToCache(targetCameraId: Int, targetPlayerView: PlayerView?): Boolean {
+    fun captureCurrentFrameToCache(
+        targetCameraId: Int,
+        targetPlayerView: PlayerView?,
+        onCompleted: ((Boolean) -> Unit)? = null
+    ): Boolean {
         if (targetCameraId <= 0) return false
+        if (!isCaptureInFlight.compareAndSet(false, true)) return false
         try {
-            val textureView = targetPlayerView?.videoSurfaceView as? TextureView ?: return false
+            val textureView = targetPlayerView?.videoSurfaceView as? TextureView
+            val surfaceTexture = textureView?.surfaceTexture
+            if (textureView == null || surfaceTexture == null || surfaceTexture.isReleased) {
+                isCaptureInFlight.set(false)
+                return false
+            }
             val w = textureView.width
             val h = textureView.height
             if (textureView.isAvailable && w > 0 && h > 0) {
                 val targetW = minOf(w, 640)
                 val targetH = (h * (targetW.toFloat() / w)).toInt().coerceAtLeast(1)
-                val bmp = textureView.getBitmap(targetW, targetH)
-                if (bmp != null) {
-                    MonitorCacheManager.saveCapturedCameraFrame(context.applicationContext, targetCameraId, bmp)
+                val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                val surface = Surface(surfaceTexture)
+                try {
+                    PixelCopy.request(
+                        surface,
+                        bmp,
+                        { copyResult ->
+                            isCaptureInFlight.set(false)
+                            runCatching { surface.release() }
+                            val ok = copyResult == PixelCopy.SUCCESS
+                            if (ok) {
+                                MonitorCacheManager.saveCapturedCameraFrame(appContext, targetCameraId, bmp)
+                            } else {
+                                bmp.recycle()
+                            }
+                            if (onCompleted != null) {
+                                mainHandler.post { onCompleted(ok) }
+                            }
+                        },
+                        liveFrameCopyHandler
+                    )
                     return true
+                } catch (_: Exception) {
+                    isCaptureInFlight.set(false)
+                    runCatching { surface.release() }
+                    bmp.recycle()
                 }
+            } else {
+                isCaptureInFlight.set(false)
             }
         } catch (_: Exception) {
+            isCaptureInFlight.set(false)
         }
         return false
     }
 
     // Đồng bộ LivePlayer.vue: chụp 1 frame sau 900ms khi luồng live bắt đầu phát.
-    // Nhờ đã chụp sẵn ở nền (1 lần duy nhất cho mỗi phiên phát), tránh gọi lặp lại textureView.getBitmap()
-    // định kỳ trên Main thread gây hao CPU/GPU và tránh khựng hiệu ứng trượt khi bấm Back.
+    // Chỉ đánh dấu hasCapturedFrame = true khi PixelCopy.SUCCESS để lỗi nhất thời không chặn vĩnh viễn.
     LaunchedEffect(isPlaying, effectivePaused, cameraId, wsUrl) {
         val boundCameraId = cameraId
         if (isPlaying && !effectivePaused && !hasCapturedFrame && boundCameraId > 0) {
             delay(900L)
-            if (captureCurrentFrameToCache(boundCameraId, playerViewHolder[0])) {
-                hasCapturedFrame = true
+            captureCurrentFrameToCache(boundCameraId, playerViewHolder[0]) { ok ->
+                if (ok) hasCapturedFrame = true
             }
         }
     }
@@ -213,9 +282,9 @@ fun LiveStreamPlayer(
         }
     }
 
-    val exoPlayer = remember(cameraId, wsUrl) {
+    val exoPlayerResource = remember(cameraId, wsUrl) {
         val dataSourceFactory = DataSource.Factory {
-            WebSocketDataSource(sharedWsStreamClient, UserSession.accessToken)
+            WebSocketDataSource(sharedWsStreamClient)
         }
 
         val extractorsFactory = ExtractorsFactory {
@@ -237,7 +306,7 @@ fun LiveStreamPlayer(
 
         // Vô hiệu hoá track Audio vì live view luôn tắt tiếng (volume = 0f) và nhiều camera CCTV
         // có track audio rỗng/lệch PTS trong moov khiến MediaCodecAudioRenderer chặn việc render frame video.
-        val trackSelector = DefaultTrackSelector(context).apply {
+        val trackSelector = DefaultTrackSelector(appContext).apply {
             setParameters(
                 buildUponParameters()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
@@ -257,10 +326,10 @@ fun LiveStreamPlayer(
             .setBackBuffer(0, false)
             .build()
 
-        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
+        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(appContext)
             .setEnableDecoderFallback(true)
 
-        ExoPlayer.Builder(context, renderersFactory)
+        val player = ExoPlayer.Builder(appContext, renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .build()
@@ -269,15 +338,30 @@ fun LiveStreamPlayer(
                 addListener(playerListener)
                 addAnalyticsListener(analyticsListener)
                 setMediaSource(mediaSource)
-                if (!effectivePaused) {
-                    hasPreparedOnce[0] = true
-                    prepare()
-                    playWhenReady = true
-                } else {
-                    playWhenReady = false
-                }
+                playWhenReady = false
             }
+
+        LivePlayerResource(
+            value = player,
+            defaultCameraId = cameraId,
+            onRelease = { captureCameraId ->
+                val pv = playerViewHolder[0]
+                if (pv?.player === player) {
+                    if (isPlaying && !hasCapturedFrame && captureCameraId > 0) {
+                        captureCurrentFrameToCache(captureCameraId, pv)
+                    }
+                    pv.player = null
+                }
+                playerViewHolder[0] = null
+                player.removeListener(playerListener)
+                player.removeAnalyticsListener(analyticsListener)
+                player.clearVideoSurface()
+                player.stop()
+                player.release()
+            }
+        )
     }
+    val exoPlayer = exoPlayerResource.value
 
     // Khi bắt đầu trượt đóng màn hình Live hoặc khi app xuống nền (effectivePaused = true): ngắt ngay WebSocket & giải mã video
     // nhưng giữ nguyên frame hình cuối cùng trên TextureView cho đến khi hiệu ứng trượt 240ms kết thúc.
@@ -310,22 +394,10 @@ fun LiveStreamPlayer(
         }
     }
 
-    DisposableEffect(exoPlayer, cameraId) {
+    DisposableEffect(exoPlayerResource, cameraId) {
         val boundCameraId = cameraId
         onDispose {
-            val pv = playerViewHolder[0]
-            if (pv?.player === exoPlayer) {
-                if (isPlaying && !hasCapturedFrame && boundCameraId > 0) {
-                    captureCurrentFrameToCache(boundCameraId, pv)
-                }
-                pv.player = null
-            }
-            playerViewHolder[0] = null
-            exoPlayer.removeListener(playerListener)
-            exoPlayer.removeAnalyticsListener(analyticsListener)
-            exoPlayer.clearVideoSurface()
-            exoPlayer.stop()
-            exoPlayer.release()
+            exoPlayerResource.releaseOnce(boundCameraId)
         }
     }
 

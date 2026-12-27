@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import com.tenli.oneview.data.network.retrofit.HostResolver
 import com.tenli.oneview.data.network.retrofit.LoginAuthClient
 import com.tenli.oneview.ui.theme.appColors
 import com.tenli.oneview.ui.theme.spacing
@@ -39,7 +40,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -47,8 +47,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resumeWithException
 import android.graphics.Color as AndroidColor
@@ -62,30 +60,42 @@ object VideoFrameCache {
         }
     }
 
-    // Reuse shared OkHttpClient connection pool & dispatcher instead of allocating a new one
-    val rangeHttpClient: OkHttpClient get() = LoginAuthClient.baseClient
+    // Dùng imageClient (có TokenAuthenticator + ImageAuthInterceptor) thay vì baseClient để tự làm mới token khi hết hạn
+    val rangeHttpClient: OkHttpClient get() = LoginAuthClient.imageClient
 
-    // Track URLs that are confirmed to be videos
-    val knownVideoUrls: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private const val MAX_TRACKED_URLS = 512
+    /** Thời gian chặn tải lại 2MB cho video không giải mã được (HEVC / moov ở cuối file) để không tải lặp khi cuộn. */
+    private const val DECODE_FAILURE_TTL_MS = 15L * 60_000L
 
-    // Track URLs that permanently failed (404 / non-video error) so scrolling never re-requests them
-    val failedUrls: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    // Giới hạn LRU chống tăng bộ nhớ vô hạn qua phiên dài; failedUrlsLru lưu mốc hết hạn (Long.MAX_VALUE = vĩnh viễn)
+    private val knownVideoUrlsLru = LruCache<String, Boolean>(MAX_TRACKED_URLS)
+    private val failedUrlsLru = LruCache<String, Long>(MAX_TRACKED_URLS)
+
+    fun isKnownVideo(key: String): Boolean = key.isNotEmpty() && knownVideoUrlsLru.get(key) == true
+    fun markKnownVideo(key: String) {
+        if (key.isNotEmpty()) knownVideoUrlsLru.put(key, true)
+    }
+
+    fun isFailed(key: String): Boolean {
+        if (key.isEmpty()) return false
+        val expiresAt = failedUrlsLru.get(key) ?: return false
+        if (expiresAt == Long.MAX_VALUE || System.currentTimeMillis() < expiresAt) return true
+        failedUrlsLru.remove(key)
+        return false
+    }
+
+    fun markFailed(key: String, ttlMs: Long = Long.MAX_VALUE) {
+        if (key.isEmpty()) return
+        val expiresAt = if (ttlMs == Long.MAX_VALUE) Long.MAX_VALUE else System.currentTimeMillis() + ttlMs
+        failedUrlsLru.put(key, expiresAt)
+    }
+
+    fun markDecodeFailed(key: String) = markFailed(key, DECODE_FAILURE_TTL_MS)
 
     // Giới hạn tối đa 2 MediaMetadataRetriever chạy đồng thời để chống nóng máy & nghẽn I/O khi cuộn nhanh
     val extractionSemaphore = Semaphore(2)
 
-    private val PRESIGNED_QUERY_KEYS = listOf(
-        "X-Amz-Signature",
-        "X-Amz-Algorithm",
-        "X-Amz-Credential",
-        "GoogleAccessId",
-        "Signature"
-    )
-
-    fun isPresignedUrl(url: String): Boolean {
-        val parsed = url.toHttpUrlOrNull() ?: return false
-        return PRESIGNED_QUERY_KEYS.any { parsed.queryParameter(it) != null }
-    }
+    fun isPresignedUrl(url: String): Boolean = HostResolver.isPresignedUrl(url)
 
     @Suppress("DEPRECATION")
     fun trimMemory(level: Int) {
@@ -101,8 +111,8 @@ object VideoFrameCache {
 
     fun clear(context: Context) {
         cache.evictAll()
-        knownVideoUrls.clear()
-        failedUrls.clear()
+        knownVideoUrlsLru.evictAll()
+        failedUrlsLru.evictAll()
         runCatching {
             File(context.cacheDir, "video_thumbs").listFiles()?.forEach { it.delete() }
         }
@@ -139,13 +149,13 @@ fun VideoFrameImage(
 
     var isVideoFallback by remember(effectiveKey) {
         mutableStateOf(
-            url != null && (VideoFrameCache.knownVideoUrls.contains(effectiveKey) || VideoFrameCache.looksLikeVideoUrl(url))
+            url != null && (VideoFrameCache.isKnownVideo(effectiveKey) || VideoFrameCache.looksLikeVideoUrl(url))
         )
     }
 
     if (!isVideoFallback) {
         var isImageError by remember(effectiveKey, url) {
-            mutableStateOf(effectiveKey.isNotEmpty() && VideoFrameCache.failedUrls.contains(effectiveKey))
+            mutableStateOf(effectiveKey.isNotEmpty() && VideoFrameCache.isFailed(effectiveKey))
         }
         val imageRequest = remember(url, effectiveKey, targetWidthPx, targetHeightPx) {
             if (url.isNullOrBlank()) {
@@ -172,14 +182,19 @@ fun VideoFrameImage(
                 contentDescription = "Event Image",
                 contentScale = contentScale,
                 modifier = modifier.background(placeholderBg),
-                onError = {
-                    // Chỉ fallback sang trích xuất frame video khi URL thực sự là video hoặc chưa từng thất bại
-                    if (url != null && !VideoFrameCache.failedUrls.contains(effectiveKey) && VideoFrameCache.looksLikeVideoUrl(url)) {
-                        VideoFrameCache.knownVideoUrls.add(effectiveKey)
+                onError = { errorResult ->
+                    val err = errorResult.result.throwable
+                    // Nếu Coil tải được dữ liệu (không phải lỗi HTTP hay IO mạng) nhưng không giải mã được như ảnh,
+                    // thử fallback sang trích xuất frame video 1 lần (hỗ trợ URL video không có đuôi .mp4 hoặc /video/)
+                    val isDecodeFailure = err !is coil.network.HttpException && err !is IOException
+                    if (url != null && !VideoFrameCache.isFailed(effectiveKey) && isDecodeFailure) {
+                        VideoFrameCache.markKnownVideo(effectiveKey)
                         isVideoFallback = true
                     } else if (effectiveKey.isNotEmpty()) {
-                        if (NetworkMonitor.isNetworkAvailable()) {
-                            VideoFrameCache.failedUrls.add(effectiveKey)
+                        // Chỉ blacklist vĩnh viễn khi gặp 404/410 (không blacklist lỗi tạm thời 401/5xx/timeout)
+                        val httpCode = (err as? coil.network.HttpException)?.response?.code
+                        if (httpCode == 404 || httpCode == 410) {
+                            VideoFrameCache.markFailed(effectiveKey)
                         }
                         isImageError = true
                     }
@@ -193,7 +208,7 @@ fun VideoFrameImage(
             mutableStateOf<Bitmap?>(if (effectiveKey.isNotEmpty()) VideoFrameCache.cache.get(effectiveKey) else null)
         }
         var hasError by remember(effectiveKey) {
-            mutableStateOf(effectiveKey.isEmpty() || VideoFrameCache.failedUrls.contains(effectiveKey))
+            mutableStateOf(effectiveKey.isEmpty() || VideoFrameCache.isFailed(effectiveKey))
         }
 
         LaunchedEffect(effectiveKey, url) {
@@ -201,15 +216,16 @@ fun VideoFrameImage(
                 return@LaunchedEffect
             }
 
-            val extracted = extractVideoFrameWithRange(context, url, effectiveKey)
-            if (extracted == null) {
-                if (NetworkMonitor.isNetworkAvailable()) {
-                    VideoFrameCache.failedUrls.add(effectiveKey)
+            val result = extractVideoFrameWithRange(context, url, effectiveKey)
+            if (result.bitmap == null) {
+                when {
+                    result.isPermanentFailure -> VideoFrameCache.markFailed(effectiveKey)
+                    result.isDecodeFailure -> VideoFrameCache.markDecodeFailed(effectiveKey)
                 }
                 hasError = true
             } else {
-                VideoFrameCache.cache.put(effectiveKey, extracted)
-                bitmap = extracted
+                VideoFrameCache.cache.put(effectiveKey, result.bitmap)
+                bitmap = result.bitmap
             }
         }
 
@@ -352,36 +368,43 @@ private fun pruneVideoThumbDirIfNeeded(thumbDir: File) {
     }
 }
 
+private data class FrameExtractResult(
+    val bitmap: Bitmap?,
+    val isPermanentFailure: Boolean = false,
+    val isDecodeFailure: Boolean = false
+)
+
 private suspend fun extractVideoFrameWithRange(
     context: Context,
     url: String,
     cacheKey: String
-): Bitmap? = withContext(Dispatchers.IO) {
-    VideoFrameCache.cache.get(cacheKey)?.let { return@withContext it }
+): FrameExtractResult = withContext(Dispatchers.IO) {
+    VideoFrameCache.cache.get(cacheKey)?.let { return@withContext FrameExtractResult(it) }
 
     // 1. Kiểm tra disk cache trước để không phải tải lại 2MB và chạy MediaMetadataRetriever
     val thumbDir = File(context.cacheDir, "video_thumbs").apply { if (!exists()) mkdirs() }
     val diskCacheFile = File(thumbDir, "vf_${sha256Hex(cacheKey)}.jpg")
     if (diskCacheFile.exists() && diskCacheFile.length() > 0L) {
         runCatching { BitmapFactory.decodeFile(diskCacheFile.absolutePath) }.getOrNull()?.let {
-            return@withContext it
+            return@withContext FrameExtractResult(it)
         }
     }
 
     // 2. Giới hạn tối đa 2 luồng giải mã video frame cùng lúc
     VideoFrameCache.extractionSemaphore.withPermit {
-        VideoFrameCache.cache.get(cacheKey)?.let { return@withPermit it }
+        VideoFrameCache.cache.get(cacheKey)?.let { return@withPermit FrameExtractResult(it) }
 
         var tempFile: File? = null
         var retriever: MediaMetadataRetriever? = null
         var activeCall: Call? = null
+        var httpDownloadSucceeded = false
         try {
             val token = com.tenli.oneview.data.local.UserSession.accessToken
             val client = VideoFrameCache.rangeHttpClient
             val requestBuilder = Request.Builder()
                 .url(url)
                 .header("Range", "bytes=0-${MAX_RANGE_DOWNLOAD_BYTES - 1L}") // First 2MB
-            if (token.isNotEmpty() && !VideoFrameCache.isPresignedUrl(url)) {
+            if (token.isNotEmpty() && HostResolver.shouldAttachAuthHeader(url)) {
                 requestBuilder.header("Authorization", "Bearer $token")
             }
             val request = requestBuilder.build()
@@ -389,15 +412,17 @@ private suspend fun extractVideoFrameWithRange(
             val call = client.newCall(request).also { activeCall = it }
             call.awaitResponse().use { response ->
                 if (!response.isSuccessful && response.code != 206) {
-                    return@withPermit null
+                    val permanent = response.code == 404 || response.code == 410 || response.code == 415
+                    return@withPermit FrameExtractResult(null, isPermanentFailure = permanent)
                 }
                 val contentType = response.header("Content-Type")?.lowercase().orEmpty()
                 if (contentType.isNotEmpty() && !contentType.startsWith("video/") && !contentType.contains("octet-stream") && !VideoFrameCache.looksLikeVideoUrl(url)) {
-                    return@withPermit null
+                    return@withPermit FrameExtractResult(null, isPermanentFailure = true)
                 }
 
-                val body = response.body ?: return@withPermit null
-                val tmpVideo = File.createTempFile("video_frame_", ".mp4", context.cacheDir).also {
+                val body = response.body ?: return@withPermit FrameExtractResult(null)
+                // Lưu file tạm trong video_thumbs/ dạng .tmp để clear() & prune tự dọn nếu app crash giữa chừng
+                val tmpVideo = File.createTempFile("video_frame_", ".mp4.tmp", thumbDir).also {
                     tempFile = it
                 }
                 var totalRead = 0L
@@ -418,10 +443,11 @@ private suspend fun extractVideoFrameWithRange(
                 if (totalRead >= MAX_RANGE_DOWNLOAD_BYTES && response.code != 206) {
                     runCatching { call.cancel() }
                 }
+                httpDownloadSucceeded = totalRead > 0L
             }
 
             ensureActive()
-            val videoFile = tempFile ?: return@withPermit null
+            val videoFile = tempFile ?: return@withPermit FrameExtractResult(null)
             val mediaRetriever = MediaMetadataRetriever().also { retriever = it }
             mediaRetriever.setDataSource(videoFile.absolutePath)
 
@@ -478,12 +504,15 @@ private suspend fun extractVideoFrameWithRange(
                 }
             }
 
-            bestFrame
+            FrameExtractResult(
+                bitmap = bestFrame,
+                isDecodeFailure = bestFrame == null && httpDownloadSucceeded
+            )
         } catch (e: CancellationException) {
             runCatching { activeCall?.cancel() }
             throw e
         } catch (_: Exception) {
-            null
+            FrameExtractResult(null, isDecodeFailure = httpDownloadSucceeded)
         } finally {
             runCatching {
                 retriever?.let { r ->

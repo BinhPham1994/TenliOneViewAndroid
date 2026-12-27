@@ -58,17 +58,18 @@ data class PendingEventNav(
     val triggerId: Long = System.nanoTime()
 )
 
-@OptIn(ExperimentalSharedTransitionApi::class)
-val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
-val LocalAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
-
 @Composable
-private fun rememberScopedViewModelStoreOwner(key: Any? = Unit): ViewModelStoreOwner {
+private fun rememberScopedViewModelStoreOwner(
+    key: Any? = Unit,
+    sessionViewModelStore: ViewModelStore? = null
+): ViewModelStoreOwner {
     val parentStoreOwner = LocalViewModelStoreOwner.current
     val application = LocalContext.current.applicationContext as Application
-    val scopedOwner = remember(key) {
+    val ownsStore = sessionViewModelStore == null
+    val scopedOwner = remember(key, sessionViewModelStore) {
+        val backingStore = sessionViewModelStore ?: ViewModelStore()
         object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
-            override val viewModelStore: ViewModelStore = ViewModelStore()
+            override val viewModelStore: ViewModelStore = backingStore
             override val defaultViewModelProviderFactory: ViewModelProvider.Factory
                 get() = (parentStoreOwner as? HasDefaultViewModelProviderFactory)
                     ?.defaultViewModelProviderFactory
@@ -81,9 +82,11 @@ private fun rememberScopedViewModelStoreOwner(key: Any? = Unit): ViewModelStoreO
                     }
         }
     }
-    DisposableEffect(scopedOwner) {
-        onDispose {
-            scopedOwner.viewModelStore.clear()
+    if (ownsStore) {
+        DisposableEffect(scopedOwner) {
+            onDispose {
+                scopedOwner.viewModelStore.clear()
+            }
         }
     }
     return scopedOwner
@@ -93,11 +96,12 @@ private fun rememberScopedViewModelStoreOwner(key: Any? = Unit): ViewModelStoreO
 @Composable
 fun AppNavigation(
     onLogoutRequest: () -> Unit,
+    sessionViewModelStore: ViewModelStore? = null,
     pendingEventNav: PendingEventNav? = null,
     onEventNavConsumed: () -> Unit = {}
 ) {
-    // Session-scoped ViewModelStoreOwner: tự động clear toàn bộ Main/Home/Event/Monitor ViewModel khi đăng xuất / 401
-    val sessionStoreOwner = rememberScopedViewModelStoreOwner()
+    // Session-scoped ViewModelStoreOwner: giữ nguyên qua đổi ngôn ngữ / recreate, chỉ clear khi đăng xuất / 401
+    val sessionStoreOwner = rememberScopedViewModelStoreOwner(sessionViewModelStore = sessionViewModelStore)
     CompositionLocalProvider(LocalViewModelStoreOwner provides sessionStoreOwner) {
         val lifecycleOwner = LocalLifecycleOwner.current
         var activeEventDetailId by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -120,13 +124,21 @@ fun AppNavigation(
         }
 
         var animatedForEventId by remember { mutableStateOf(activeEventDetailId) }
+        // Id sự kiện được animate gần nhất (chỉ cập nhật trong effect này), dùng để nhận biết mở sự kiện KHÁC
+        // trong lúc màn cũ đang trượt đóng (caller gán sẵn lastEventDetailId nên không dùng được biến đó).
+        var lastAnimatedEventId by remember { mutableStateOf(activeEventDetailId) }
         LaunchedEffect(activeEventDetailId) {
             val targetId = activeEventDetailId
             if (targetId != null) {
+                val isDifferentEvent = lastAnimatedEventId != targetId
+                lastAnimatedEventId = targetId
                 lastEventDetailId = targetId
                 if (animatedForEventId != targetId) {
                     animatedForEventId = targetId
-                    slideFraction.snapTo(1f)
+                    // Nếu đang trượt đóng cùng 1 sự kiện mà người dùng mở lại, đảo mượt từ vị trí hiện tại thay vì snap cứng
+                    if (isDifferentEvent || slideFraction.value >= 0.99f) {
+                        slideFraction.snapTo(1f)
+                    }
                 }
                 if (slideFraction.value > 0f) {
                     slideFraction.animateTo(

@@ -210,8 +210,9 @@ fun EventScreen(
         }
     }
 
-    // Không truyền isLoading/isPaginating làm key để tránh vòng lặp vô hạn khi loadMore kết thúc mà events.size không đổi
-    LaunchedEffect(isTabActive, shouldLoadMore, uiState.events.size, uiState.hasMore) {
+    // Dùng paginationVersion từ ViewModel (chỉ tăng khi initialFetch hoàn tất hoặc cursor tiến mà size chưa đổi)
+    // để không bị kẹt phân trang sau Stage 1/batch rỗng nhưng vẫn tránh vòng lặp lỗi vô hạn.
+    LaunchedEffect(isTabActive, shouldLoadMore, uiState.events.size, uiState.hasMore, uiState.paginationVersion) {
         if (isTabActive &&
             (shouldLoadMore || uiState.events.size in 1..AUTO_FILL_MAX_ITEMS) &&
             uiState.hasMore &&
@@ -242,17 +243,7 @@ fun EventScreen(
                     icon = LucideIcons.ListFilter,
                     contentDescription = stringResource(id = R.string.filter_title),
                     hasActiveDot = uiState.hasActiveFilter,
-                    onClick = {
-                        when (uiState.selectedFilter) {
-                            TimeFilter.CUSTOM_DATE -> TimeFilter.setCustomDate(uiState.customDateStartMs)
-                            TimeFilter.CUSTOM_RANGE -> TimeFilter.setCustomRange(
-                                uiState.customRangeFromMs,
-                                uiState.customRangeToMs
-                            )
-                            else -> Unit
-                        }
-                        showFilterSheet = true
-                    }
+                    onClick = { showFilterSheet = true }
                 )
             }
         )
@@ -353,14 +344,22 @@ fun EventScreen(
             cameras = uiState.cameraList,
             selectedServiceId = uiState.selectedServiceId,
             selectedTimeFilter = uiState.selectedFilter,
+            customDateStartMs = uiState.customDateStartMs,
+            customDateEndMs = uiState.customDateEndMs,
+            customRangeFromMs = uiState.customRangeFromMs,
+            customRangeToMs = uiState.customRangeToMs,
             selectedCameraUuid = uiState.selectedCameraUuid,
             selectedAiType = uiState.selectedAiType,
-            onApply = { serviceId, timeFilter, cameraUuid, aiType ->
+            onApplyWithCustomDates = { serviceId, timeFilter, cameraUuid, aiType, dateStartMs, dateEndMs, rangeFromMs, rangeToMs ->
                 viewModel.applyFilters(
                     filter = timeFilter,
                     serviceId = serviceId,
                     aiType = aiType,
-                    cameraUuid = cameraUuid
+                    cameraUuid = cameraUuid,
+                    customDateStartMs = dateStartMs,
+                    customDateEndMs = dateEndMs,
+                    customRangeFromMs = rangeFromMs,
+                    customRangeToMs = rangeToMs
                 )
             },
             onReset = viewModel::resetFilters,

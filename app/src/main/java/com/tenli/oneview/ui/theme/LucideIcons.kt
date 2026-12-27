@@ -2203,5 +2203,67 @@ object LucideIcons {
             }
         }
     }
+
+    val Sparkles: ImageVector by lazy {
+        lucideVector("LucideSparkles") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9.937f, 15.5f)
+                arcTo(2f, 2f, 0f, false, false, 8.5f, 14.063f)
+                lineTo(2.365f, 12.481f)
+                arcTo(0.5f, 0.5f, 0f, false, true, 2.365f, 11.519f)
+                lineTo(8.5f, 9.937f)
+                arcTo(2f, 2f, 0f, false, false, 9.937f, 8.5f)
+                lineTo(11.519f, 2.365f)
+                arcTo(0.5f, 0.5f, 0f, false, true, 12.481f, 2.365f)
+                lineTo(14.063f, 8.5f)
+                arcTo(2f, 2f, 0f, false, false, 15.5f, 9.937f)
+                lineTo(21.635f, 11.519f)
+                arcTo(0.5f, 0.5f, 0f, false, true, 21.635f, 12.481f)
+                lineTo(15.5f, 14.063f)
+                arcTo(2f, 2f, 0f, false, false, 14.063f, 15.5f)
+                lineTo(12.481f, 21.635f)
+                arcTo(0.5f, 0.5f, 0f, false, true, 11.519f, 21.635f)
+                close()
+                moveTo(20f, 3f)
+                verticalLineTo(7f)
+                moveTo(22f, 5f)
+                horizontalLineTo(18f)
+                moveTo(4f, 17f)
+                verticalLineTo(19f)
+                moveTo(5f, 18f)
+                horizontalLineTo(3f)
+            }
+        }
+    }
+
+    val ExternalLink: ImageVector by lazy {
+        lucideVector("LucideExternalLink") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(15f, 3f)
+                horizontalLineTo(21f)
+                verticalLineTo(9f)
+                moveTo(10f, 14f)
+                lineTo(21f, 3f)
+                moveTo(18f, 13f)
+                verticalLineTo(19f)
+                arcTo(2f, 2f, 0f, false, true, 16f, 21f)
+                horizontalLineTo(5f)
+                arcTo(2f, 2f, 0f, false, true, 3f, 19f)
+                verticalLineTo(8f)
+                arcTo(2f, 2f, 0f, false, true, 5f, 6f)
+                horizontalLineTo(11f)
+            }
+        }
+    }
 }
 

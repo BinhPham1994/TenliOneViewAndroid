@@ -43,13 +43,38 @@ object HomeCacheManager {
     private fun isCustomTimeFilter(filter: TimeFilter): Boolean =
         filter == TimeFilter.CUSTOM_DATE || filter == TimeFilter.CUSTOM_RANGE
 
-    private fun cacheKey(filter: TimeFilter, serviceId: Int?): String {
+    private fun cacheKey(
+        filter: TimeFilter,
+        serviceId: Int?,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
+    ): String {
         val servicePart = serviceId?.toString() ?: "all"
-        return "${TimeFilter.cacheKeyToken(filter)}_${servicePart}"
+        val token = TimeFilter.cacheKeyToken(
+            filter = filter,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
+        return "${token}_${servicePart}"
     }
 
-    private fun getCacheFile(context: Context, filter: TimeFilter, serviceId: Int?): File {
-        return File(context.cacheDir, "$HOME_CACHE_PREFIX${cacheKey(filter, serviceId)}.json")
+    private fun getCacheFile(
+        context: Context,
+        filter: TimeFilter,
+        serviceId: Int?,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
+    ): File {
+        return File(
+            context.cacheDir,
+            "$HOME_CACHE_PREFIX${cacheKey(filter, serviceId, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs)}.json"
+        )
     }
 
     private fun filterReportedFalseEvents(data: CachedHomeData): CachedHomeData {
@@ -69,23 +94,47 @@ object HomeCacheManager {
         )
     }
 
-    fun getHomeDataInMemory(filter: TimeFilter, serviceId: Int?): CachedHomeData? {
-        return inMemoryHomeCache.get(cacheKey(filter, serviceId))
+    fun getHomeDataInMemory(
+        filter: TimeFilter,
+        serviceId: Int?,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
+    ): CachedHomeData? {
+        return inMemoryHomeCache.get(
+            cacheKey(filter, serviceId, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs)
+        )
     }
 
     suspend fun preloadDefaultCache(context: Context) {
         getHomeData(context, TimeFilter.TODAY, null)
     }
 
-    suspend fun saveHomeData(context: Context, filter: TimeFilter, serviceId: Int?, data: CachedHomeData) {
+    suspend fun saveHomeData(
+        context: Context,
+        filter: TimeFilter,
+        serviceId: Int?,
+        data: CachedHomeData,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
+    ) {
+        val expectedGen = UserSession.sessionGeneration
         if (UserSession.accessToken.isEmpty()) return
         val stamped = if (data.updatedAt > 0L) data else data.copy(updatedAt = System.currentTimeMillis())
-        inMemoryHomeCache.put(cacheKey(filter, serviceId), stamped)
+        val key = cacheKey(filter, serviceId, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs)
+        inMemoryHomeCache.put(key, stamped)
         EventCacheManager.cacheInMemory(stamped.recentEvents, stamped.cameraList, stamped.aiServices)
         if (isCustomTimeFilter(filter)) return
         withContext(Dispatchers.IO) {
-            if (UserSession.accessToken.isEmpty()) return@withContext
-            JsonFileStore.write(gson, getCacheFile(context, filter, serviceId), stamped)
+            if (UserSession.accessToken.isEmpty() || UserSession.sessionGeneration != expectedGen) return@withContext
+            JsonFileStore.write(
+                gson,
+                getCacheFile(context, filter, serviceId, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs),
+                stamped
+            )
             JsonFileStore.pruneOldestMatching(context.cacheDir, MAX_DISK_CACHE_FILES) {
                 it.startsWith(HOME_CACHE_PREFIX)
             }
@@ -133,15 +182,31 @@ object HomeCacheManager {
         }
     }
 
-    suspend fun getHomeData(context: Context, filter: TimeFilter, serviceId: Int?): CachedHomeData? {
-        val key = cacheKey(filter, serviceId)
+    suspend fun getHomeData(
+        context: Context,
+        filter: TimeFilter,
+        serviceId: Int?,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
+    ): CachedHomeData? {
+        val key = cacheKey(filter, serviceId, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs)
         inMemoryHomeCache.get(key)?.let { return it }
         if (isCustomTimeFilter(filter)) return null
+        val expectedGen = UserSession.sessionGeneration
 
         return withContext(Dispatchers.IO) {
             diskReadMutex.withLock {
                 inMemoryHomeCache.get(key)?.let { return@withContext it }
-                JsonFileStore.read(gson, getCacheFile(context, filter, serviceId), CachedHomeData::class.java)?.let { raw ->
+                JsonFileStore.read(
+                    gson,
+                    getCacheFile(context, filter, serviceId, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs),
+                    CachedHomeData::class.java
+                )?.let { raw ->
+                    if (UserSession.accessToken.isEmpty() || UserSession.sessionGeneration != expectedGen) {
+                        return@withContext null
+                    }
                     val cleaned = filterReportedFalseEvents(raw)
                     inMemoryHomeCache.put(key, cleaned)
                     EventCacheManager.cacheInMemory(cleaned.recentEvents, cleaned.cameraList, cleaned.aiServices)

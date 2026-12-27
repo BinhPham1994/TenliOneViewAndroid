@@ -1,12 +1,10 @@
 package com.tenli.oneview.ui.features.home
 
-import android.app.Application
 import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewModelScope
@@ -17,6 +15,7 @@ import com.tenli.oneview.TenliApp
 import com.tenli.oneview.data.local.CachedHomeData
 import com.tenli.oneview.data.local.UserPermissionManager
 import com.tenli.oneview.data.local.UserSession
+import com.tenli.oneview.data.network.retrofit.HostResolver
 import com.tenli.oneview.data.network.websocket.WebSocketManager
 import com.tenli.oneview.data.repository.DashboardRepository
 import com.tenli.oneview.model.network.AIServiceModel
@@ -56,215 +55,13 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
-
-enum class TimeFilter(val title: String, val titleEn: String = title) {
-    TODAY("Hôm nay", "Today"),
-    YESTERDAY("Hôm qua", "Yesterday"),
-    LAST_7_DAYS("7 ngày qua", "Last 7 days"),
-    CUSTOM_DATE("Tùy chọn ngày", "Select date"),
-    CUSTOM_RANGE("Tùy chỉnh", "Custom");
-
-    companion object {
-        private val dateFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
-            override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
-        }
-        private val dateTimeFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
-            override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
-        }
-
-        @Volatile
-        var customDateStartMs: Long = run {
-            val cal = Calendar.getInstance()
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            cal.timeInMillis
-        }
-
-        @Volatile
-        var customDateEndMs: Long = run {
-            val cal = Calendar.getInstance()
-            cal.set(Calendar.HOUR_OF_DAY, 23)
-            cal.set(Calendar.MINUTE, 59)
-            cal.set(Calendar.SECOND, 59)
-            cal.set(Calendar.MILLISECOND, 999)
-            cal.timeInMillis
-        }
-
-        @Volatile
-        var customRangeFromMs: Long = System.currentTimeMillis() - 24L * 3600L * 1000L
-
-        @Volatile
-        var customRangeToMs: Long = System.currentTimeMillis()
-
-        fun setCustomDate(dayMillis: Long) {
-            val cal = Calendar.getInstance().apply { timeInMillis = dayMillis }
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            customDateStartMs = cal.timeInMillis
-            cal.set(Calendar.HOUR_OF_DAY, 23)
-            cal.set(Calendar.MINUTE, 59)
-            cal.set(Calendar.SECOND, 59)
-            cal.set(Calendar.MILLISECOND, 999)
-            customDateEndMs = cal.timeInMillis
-        }
-
-        fun setCustomRange(fromMillis: Long, toMillis: Long) {
-            if (fromMillis <= toMillis) {
-                customRangeFromMs = fromMillis
-                customRangeToMs = toMillis
-            } else {
-                customRangeFromMs = toMillis
-                customRangeToMs = fromMillis
-            }
-        }
-
-        fun cacheKeyToken(
-            filter: TimeFilter,
-            customDateStartMs: Long = TimeFilter.customDateStartMs,
-            customDateEndMs: Long = TimeFilter.customDateEndMs,
-            customRangeFromMs: Long = TimeFilter.customRangeFromMs,
-            customRangeToMs: Long = TimeFilter.customRangeToMs
-        ): String {
-            return when (filter) {
-                CUSTOM_DATE -> "${filter.name}_${customDateStartMs}_${customDateEndMs}"
-                CUSTOM_RANGE -> "${filter.name}_${customRangeFromMs}_${customRangeToMs}"
-                else -> filter.name
-            }
-        }
-
-        fun getDateRange(
-            filter: TimeFilter,
-            customDateStartMs: Long = TimeFilter.customDateStartMs,
-            customDateEndMs: Long = TimeFilter.customDateEndMs,
-            customRangeFromMs: Long = TimeFilter.customRangeFromMs,
-            customRangeToMs: Long = TimeFilter.customRangeToMs
-        ): Pair<Long, Long> {
-            val calendar = Calendar.getInstance()
-            return when (filter) {
-                TODAY -> {
-                    calendar.set(Calendar.HOUR_OF_DAY, 0)
-                    calendar.set(Calendar.MINUTE, 0)
-                    calendar.set(Calendar.SECOND, 0)
-                    calendar.set(Calendar.MILLISECOND, 0)
-                    val fromTime = calendar.timeInMillis
-                    calendar.set(Calendar.HOUR_OF_DAY, 23)
-                    calendar.set(Calendar.MINUTE, 59)
-                    calendar.set(Calendar.SECOND, 59)
-                    calendar.set(Calendar.MILLISECOND, 999)
-                    Pair(fromTime, calendar.timeInMillis)
-                }
-                YESTERDAY -> {
-                    calendar.set(Calendar.HOUR_OF_DAY, 0)
-                    calendar.set(Calendar.MINUTE, 0)
-                    calendar.set(Calendar.SECOND, 0)
-                    calendar.set(Calendar.MILLISECOND, 0)
-                    val toTime = calendar.timeInMillis - 1
-                    calendar.add(Calendar.DAY_OF_YEAR, -1)
-                    Pair(calendar.timeInMillis, toTime)
-                }
-                LAST_7_DAYS -> {
-                    calendar.set(Calendar.HOUR_OF_DAY, 23)
-                    calendar.set(Calendar.MINUTE, 59)
-                    calendar.set(Calendar.SECOND, 59)
-                    calendar.set(Calendar.MILLISECOND, 999)
-                    val toTime = calendar.timeInMillis
-                    calendar.add(Calendar.DAY_OF_YEAR, -7)
-                    calendar.set(Calendar.HOUR_OF_DAY, 0)
-                    calendar.set(Calendar.MINUTE, 0)
-                    calendar.set(Calendar.SECOND, 0)
-                    calendar.set(Calendar.MILLISECOND, 0)
-                    Pair(calendar.timeInMillis, toTime)
-                }
-                CUSTOM_DATE -> Pair(customDateStartMs, customDateEndMs)
-                CUSTOM_RANGE -> Pair(customRangeFromMs, customRangeToMs)
-            }
-        }
-
-        fun resolveTimeRangeMillis(filter: TimeFilter): Pair<Long, Long> =
-            getDateRange(filter)
-
-        fun formatDisplayLabel(
-            filter: TimeFilter,
-            isEn: Boolean,
-            customDateStartMs: Long = TimeFilter.customDateStartMs,
-            customRangeFromMs: Long = TimeFilter.customRangeFromMs,
-            customRangeToMs: Long = TimeFilter.customRangeToMs
-        ): String {
-            return when (filter) {
-                TODAY -> if (isEn) TODAY.titleEn else TODAY.title
-                YESTERDAY -> if (isEn) YESTERDAY.titleEn else YESTERDAY.title
-                LAST_7_DAYS -> if (isEn) LAST_7_DAYS.titleEn else LAST_7_DAYS.title
-                CUSTOM_DATE -> {
-                    val prefix = if (isEn) CUSTOM_DATE.titleEn else CUSTOM_DATE.title
-                    val dateFmt = dateFormatThreadLocal.get()!!
-                    "$prefix (${dateFmt.format(Date(customDateStartMs))})"
-                }
-                CUSTOM_RANGE -> {
-                    val dateTimeFmt = dateTimeFormatThreadLocal.get()!!
-                    "${dateTimeFmt.format(Date(customRangeFromMs))} - ${dateTimeFmt.format(Date(customRangeToMs))}"
-                }
-            }
-        }
-    }
-}
-
-@Immutable
-data class HomeAiDistributionItem(
-    val filterSensorType: String,
-    val labelVi: String,
-    val labelEn: String,
-    val count: Long,
-    val percentage: Float
-)
-
-@Immutable
-data class HomeUiState(
-    val isLoading: Boolean = false,
-    val isRefreshing: Boolean = false,
-    val selectedFilter: TimeFilter = TimeFilter.TODAY,
-    val selectedServiceId: Int? = null,
-    val customDateStartMs: Long = TimeFilter.customDateStartMs,
-    val customDateEndMs: Long = TimeFilter.customDateEndMs,
-    val customRangeFromMs: Long = TimeFilter.customRangeFromMs,
-    val customRangeToMs: Long = TimeFilter.customRangeToMs,
-    val overviewStats: List<VmsCountOverviewModel> = emptyList(),
-    val eventsByType: List<VmsEventCountByTypeModel> = emptyList(),
-    val hasLoadedEventsByType: Boolean = false,
-    val aiDistribution: List<HomeAiDistributionItem> = emptyList(),
-    val aiModuleEvents: Map<String, List<EventData>> = emptyMap(),
-    val loadingAiModuleTypes: Set<String> = emptySet(),
-    val cameraList: List<CameraModel> = emptyList(),
-    val offlineCameraIds: Set<Int> = emptySet(),
-    val favoriteCameraIds: Set<Int> = emptySet(),
-    val cameraSnapshots: Map<Int, String> = emptyMap(),
-    val aiServices: List<AIServiceModel> = emptyList(),
-    val recentEvents: List<EventData> = emptyList(),
-    val totalDetectionsCount: Long = 0L,
-    val totalCamerasCount: Int = 0,
-    val onlineCamerasCount: Int = 0,
-    val recordingCamerasCount: Int = 0,
-    val runningAiTasks: Int = 0,
-    val totalAiTasks: Int = 0,
-    val isListView: Boolean = true,
-    val error: String? = null
-)
 
 @Stable
 @OptIn(FlowPreview::class)
 class HomeViewModel(
-    application: Application,
     private val dashboardRepository: DashboardRepository,
     private val webSocketManager: WebSocketManager
-) : AndroidViewModel(application) {
+) : ViewModel() {
 
     @Volatile private var latestCameraStatusMap: Map<String, String> = webSocketManager.cameraStatusMap.value
     @Volatile private var latestRecordStatusMap: Map<String, String> = webSocketManager.recordStatusMap.value
@@ -276,6 +73,10 @@ class HomeViewModel(
 
     private var dashboardJob: Job? = null
     private var statsReconcileJob: Job? = null
+    /** Có sự kiện bị báo sai khi tab Trang chủ đang ẩn -> đối soát số liệu khi quay lại tab (tránh gọi API ngầm). */
+    private var pendingStatsReconcile = false
+    /** Camera yêu thích đã xác nhận không có ảnh (NO_IMAGE) -> thời điểm kiểm tra, tránh gọi lại API liên tục. */
+    private val noImageFavoriteCheckedAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
     private var moduleEventsJob: Job? = null
     private var favoriteSnapshotsJob: Job? = null
     private val realtimeTriggerChannel = Channel<Boolean>(Channel.CONFLATED)
@@ -328,23 +129,11 @@ class HomeViewModel(
         }
     }
 
-    private fun matchesGlobalCustomFilter(
-        filter: TimeFilter,
-        customDateStartMs: Long,
-        customDateEndMs: Long,
-        customRangeFromMs: Long,
-        customRangeToMs: Long
-    ): Boolean = when (filter) {
-        TimeFilter.CUSTOM_DATE ->
-            TimeFilter.customDateStartMs == customDateStartMs && TimeFilter.customDateEndMs == customDateEndMs
-        TimeFilter.CUSTOM_RANGE ->
-            TimeFilter.customRangeFromMs == customRangeFromMs && TimeFilter.customRangeToMs == customRangeToMs
-        else -> true
-    }
-
     init {
         fetchDashboardData()
         listenToWebSocket()
+        // Đăng ký lại consumer "home" (có thể đã bị onCleared của VM phiên trước gỡ sau khi logout reset)
+        if (isHomeTabActive) webSocketManager.setReportsActive(true, "home")
         webSocketManager.connectAllReports()
         refreshFavoriteCameraSnapshots(_uiState.value.favoriteCameraIds)
     }
@@ -398,6 +187,19 @@ class HomeViewModel(
         if (favIds.isNotEmpty()) {
             refreshFavoriteCameraSnapshots(favIds)
         }
+        if (pendingStatsReconcile && UserSession.accessToken.isNotEmpty()) {
+            pendingStatsReconcile = false
+            val snap = _uiState.value
+            reconcileOverviewStatsInBackground(
+                filter = snap.selectedFilter,
+                serviceId = snap.selectedServiceId,
+                customDateStartMs = snap.customDateStartMs,
+                customDateEndMs = snap.customDateEndMs,
+                customRangeFromMs = snap.customRangeFromMs,
+                customRangeToMs = snap.customRangeToMs,
+                seedEvents = snap.recentEvents
+            )
+        }
     }
 
     private fun resolveFullCameraSnapshotUrl(raw: String): String {
@@ -441,12 +243,14 @@ class HomeViewModel(
 
             val cachedFound = LinkedHashMap<Int, String>()
             val missingIds = ArrayList<Int>()
+            val nowMs = System.currentTimeMillis()
             for (camId in permittedFavIds) {
                 val cached = dashboardRepository.getCachedCameraImageLink(camId)
                 val full = cached?.let(::resolveFullCameraSnapshotUrl).orEmpty()
                 if (full.isNotEmpty()) {
                     cachedFound[camId] = full
-                } else {
+                    noImageFavoriteCheckedAt.remove(camId)
+                } else if (!isRecentlyConfirmedNoImage(camId, nowMs)) {
                     missingIds.add(camId)
                 }
             }
@@ -459,16 +263,26 @@ class HomeViewModel(
             if (missingIds.isEmpty() || !NetworkMonitor.isNetworkAvailable()) return@launch
 
             val newlyFetched = LinkedHashMap<Int, String>()
-            for (camId in missingIds.take(6)) {
-                val resp = safeApiCall { dashboardRepository.getCameraImageLink(camId) }.getOrNull()
-                val link = resp?.body()?.link?.trim().orEmpty()
-                if (link.isNotEmpty() && link != "NO_IMAGE") {
-                    dashboardRepository.setCachedCameraImageLink(camId, link)
-                    val full = resolveFullCameraSnapshotUrl(link)
-                    if (full.isNotEmpty()) {
-                        newlyFetched[camId] = full
+            val fetchedPairs = coroutineScope {
+                missingIds.take(6).map { camId ->
+                    async {
+                        val resp = safeApiCall { dashboardRepository.getCameraImageLink(camId) }.getOrNull()
+                        val link = resp?.body()?.link?.trim().orEmpty()
+                        if (resp?.isSuccessful == true && (link.isEmpty() || link == "NO_IMAGE")) {
+                            noImageFavoriteCheckedAt[camId] = System.currentTimeMillis()
+                        }
+                        if (link.isNotEmpty() && link != "NO_IMAGE") {
+                            dashboardRepository.setCachedCameraImageLink(camId, link)
+                            val full = resolveFullCameraSnapshotUrl(link)
+                            if (full.isNotEmpty()) camId to full else null
+                        } else {
+                            null
+                        }
                     }
-                }
+                }.awaitAll()
+            }
+            for (pair in fetchedPairs) {
+                if (pair != null) newlyFetched[pair.first] = pair.second
             }
             if (newlyFetched.isNotEmpty()) {
                 _uiState.update { cur ->
@@ -476,6 +290,11 @@ class HomeViewModel(
                 }
             }
         }
+    }
+
+    private fun isRecentlyConfirmedNoImage(camId: Int, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val checkedAt = noImageFavoriteCheckedAt[camId] ?: return false
+        return nowMs - checkedAt < NO_IMAGE_RECHECK_INTERVAL_MS
     }
 
     private fun filterCachedModuleEvents(
@@ -500,7 +319,6 @@ class HomeViewModel(
     }
 
     private fun buildInitialState(): HomeUiState {
-        val isList = dashboardRepository.isListViewMode()
         val savedFavorites = dashboardRepository.getFavoriteCameraIds()
         val initialFavSnapshots = collectInMemoryFavoriteSnapshots(savedFavorites)
         val memCached = dashboardRepository.getHomeDataInMemory(TimeFilter.TODAY, null)
@@ -522,7 +340,6 @@ class HomeViewModel(
             }
             HomeUiState(
                 isLoading = false,
-                isListView = isList,
                 overviewStats = memCached.overviewStats,
                 eventsByType = memCached.eventsByType,
                 hasLoadedEventsByType = memCached.hasLoadedEventsByType || memCached.eventsByType.isNotEmpty(),
@@ -543,25 +360,11 @@ class HomeViewModel(
             val permittedCameras = UserPermissionManager.filterPermittedCameras(rawCameras)
             HomeUiState(
                 isLoading = true,
-                isListView = isList,
                 cameraList = permittedCameras,
                 favoriteCameraIds = savedFavorites,
                 cameraSnapshots = initialFavSnapshots,
                 aiServices = dashboardRepository.getAiServicesInMemory()
             ).withRecomputedMetrics()
-        }
-    }
-
-    fun toggleViewMode() {
-        val nextIsList = !_uiState.value.isListView
-        dashboardRepository.setListViewMode(nextIsList)
-        _uiState.update { it.copy(isListView = nextIsList) }
-    }
-
-    fun syncViewModeFromPrefs() {
-        val savedIsList = dashboardRepository.isListViewMode()
-        if (_uiState.value.isListView != savedIsList) {
-            _uiState.update { it.copy(isListView = savedIsList) }
         }
     }
 
@@ -628,7 +431,11 @@ class HomeViewModel(
         viewModelScope.launch {
             EventBus.eventReportedFalse.collect { eventId ->
                 pruneEventFromModuleEventsCache(eventId)
+                var removedEventType: String? = null
+                var updatedState: HomeUiState? = null
                 _uiState.update { state ->
+                    removedEventType = state.recentEvents.firstOrNull { it.id == eventId }?.type
+                        ?: state.aiModuleEvents.values.asSequence().flatten().firstOrNull { it.id == eventId }?.type
                     val prunedModuleEvents = if (state.aiModuleEvents.isEmpty()) {
                         state.aiModuleEvents
                     } else {
@@ -636,9 +443,42 @@ class HomeViewModel(
                             if (list.any { it.id == eventId }) list.filter { it.id != eventId } else list
                         }
                     }
-                    state.copy(
+                    val decrementedByType = if (!removedEventType.isNullOrBlank() && state.eventsByType.isNotEmpty()) {
+                        var decremented = false
+                        state.eventsByType.mapNotNull { item ->
+                            if (!decremented && item.type.equals(removedEventType, ignoreCase = true)) {
+                                decremented = true
+                                val nextCnt = (item.count - 1.0).coerceAtLeast(0.0)
+                                if (nextCnt > 0.0) item.copy(count = nextCnt) else null
+                            } else {
+                                item
+                            }
+                        }
+                    } else {
+                        state.eventsByType
+                    }
+                    val next = state.copy(
                         recentEvents = state.recentEvents.filter { it.id != eventId },
-                        aiModuleEvents = prunedModuleEvents
+                        aiModuleEvents = prunedModuleEvents,
+                        eventsByType = decrementedByType
+                    ).withRecomputedMetrics()
+                    updatedState = next
+                    next
+                }
+                val snap = updatedState
+                if (snap != null && UserSession.accessToken.isNotEmpty()) {
+                    if (!isHomeTabActive) {
+                        pendingStatsReconcile = true
+                        return@collect
+                    }
+                    reconcileOverviewStatsInBackground(
+                        filter = snap.selectedFilter,
+                        serviceId = snap.selectedServiceId,
+                        customDateStartMs = snap.customDateStartMs,
+                        customDateEndMs = snap.customDateEndMs,
+                        customRangeFromMs = snap.customRangeFromMs,
+                        customRangeToMs = snap.customRangeToMs,
+                        seedEvents = snap.recentEvents
                     )
                 }
             }
@@ -1133,7 +973,11 @@ class HomeViewModel(
                         runningAiTasks = savedState.runningAiTasks,
                         totalAiTasks = savedState.totalAiTasks,
                         updatedAt = System.currentTimeMillis()
-                    )
+                    ),
+                    customDateStartMs = customDateStartMs,
+                    customDateEndMs = customDateEndMs,
+                    customRangeFromMs = customRangeFromMs,
+                    customRangeToMs = customRangeToMs
                 )
             }
 
@@ -1293,9 +1137,7 @@ class HomeViewModel(
                         }
                     }
                     val savedState = committedState
-                    if (didChange && savedState != null &&
-                        matchesGlobalCustomFilter(filter, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs)
-                    ) {
+                    if (didChange && savedState != null) {
                         dashboardRepository.saveHomeData(
                             filter = filter,
                             serviceId = serviceId,
@@ -1310,7 +1152,11 @@ class HomeViewModel(
                                 runningAiTasks = savedState.runningAiTasks,
                                 totalAiTasks = savedState.totalAiTasks,
                                 updatedAt = System.currentTimeMillis()
-                            )
+                            ),
+                            customDateStartMs = customDateStartMs,
+                            customDateEndMs = customDateEndMs,
+                            customRangeFromMs = customRangeFromMs,
+                            customRangeToMs = customRangeToMs
                         )
                     }
                 }
@@ -1322,7 +1168,13 @@ class HomeViewModel(
         }
     }
 
-    fun setTimeFilter(filter: TimeFilter) {
+    fun setTimeFilter(
+        filter: TimeFilter,
+        customDateStartMs: Long? = null,
+        customDateEndMs: Long? = null,
+        customRangeFromMs: Long? = null,
+        customRangeToMs: Long? = null
+    ) {
         val isCustom = filter == TimeFilter.CUSTOM_DATE || filter == TimeFilter.CUSTOM_RANGE
         if (!isCustom && _uiState.value.selectedFilter == filter) return
         statsReconcileJob?.cancel()
@@ -1334,10 +1186,14 @@ class HomeViewModel(
         _uiState.update { cur ->
             cur.copy(
                 selectedFilter = filter,
-                customDateStartMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateStartMs else cur.customDateStartMs,
-                customDateEndMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateEndMs else cur.customDateEndMs,
-                customRangeFromMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeFromMs else cur.customRangeFromMs,
-                customRangeToMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeToMs else cur.customRangeToMs,
+                customDateStartMs = customDateStartMs
+                    ?: if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateStartMs else cur.customDateStartMs,
+                customDateEndMs = customDateEndMs
+                    ?: if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateEndMs else cur.customDateEndMs,
+                customRangeFromMs = customRangeFromMs
+                    ?: if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeFromMs else cur.customRangeFromMs,
+                customRangeToMs = customRangeToMs
+                    ?: if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeToMs else cur.customRangeToMs,
                 isRefreshing = false
             )
         }
@@ -1356,7 +1212,14 @@ class HomeViewModel(
         fetchDashboardData()
     }
 
-    fun applyFilters(filter: TimeFilter, serviceId: Int?) {
+    fun applyFilters(
+        filter: TimeFilter,
+        serviceId: Int?,
+        customDateStartMs: Long? = null,
+        customDateEndMs: Long? = null,
+        customRangeFromMs: Long? = null,
+        customRangeToMs: Long? = null
+    ) {
         val isCustom = filter == TimeFilter.CUSTOM_DATE || filter == TimeFilter.CUSTOM_RANGE
         if (!isCustom && _uiState.value.selectedFilter == filter && _uiState.value.selectedServiceId == serviceId) return
         statsReconcileJob?.cancel()
@@ -1369,10 +1232,14 @@ class HomeViewModel(
             cur.copy(
                 selectedFilter = filter,
                 selectedServiceId = serviceId,
-                customDateStartMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateStartMs else cur.customDateStartMs,
-                customDateEndMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateEndMs else cur.customDateEndMs,
-                customRangeFromMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeFromMs else cur.customRangeFromMs,
-                customRangeToMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeToMs else cur.customRangeToMs,
+                customDateStartMs = customDateStartMs
+                    ?: if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateStartMs else cur.customDateStartMs,
+                customDateEndMs = customDateEndMs
+                    ?: if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateEndMs else cur.customDateEndMs,
+                customRangeFromMs = customRangeFromMs
+                    ?: if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeFromMs else cur.customRangeFromMs,
+                customRangeToMs = customRangeToMs
+                    ?: if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeToMs else cur.customRangeToMs,
                 isRefreshing = false
             )
         }
@@ -1393,9 +1260,13 @@ class HomeViewModel(
         statsReconcileJob?.cancel()
         moduleEventsJob?.cancel()
         pendingNetworkRefresh = false
-        if (UserSession.accessToken.isEmpty() || UserSession.domain.isEmpty()) return
+        if (UserSession.accessToken.isEmpty() || UserSession.domain.isEmpty()) {
+            _uiState.update { it.copy(isLoading = false, isRefreshing = false) }
+            return
+        }
         dashboardJob = viewModelScope.launch(Dispatchers.IO) {
             val startState = _uiState.value
+            val hadNoCamerasAtStart = startState.cameraList.isEmpty()
             val filter = startState.selectedFilter
             val serviceId = startState.selectedServiceId
             val customDateStartMs = startState.customDateStartMs
@@ -1419,16 +1290,16 @@ class HomeViewModel(
                 customRangeFromMs = customRangeFromMs,
                 customRangeToMs = customRangeToMs
             )
-            val canUseRepoCache = matchesGlobalCustomFilter(
+
+            // 1. Ưu tiên đọc ngay dữ liệu từ RAM / Disk Cache (Stale-While-Revalidate) khi chưa phải thao tác kéo refresh
+            val cachedData = dashboardRepository.getHomeData(
                 filter = filter,
+                serviceId = serviceId,
                 customDateStartMs = customDateStartMs,
                 customDateEndMs = customDateEndMs,
                 customRangeFromMs = customRangeFromMs,
                 customRangeToMs = customRangeToMs
             )
-
-            // 1. Ưu tiên đọc ngay dữ liệu từ RAM / Disk Cache (Stale-While-Revalidate) khi chưa phải thao tác kéo refresh
-            val cachedData = if (canUseRepoCache) dashboardRepository.getHomeData(filter, serviceId) else null
             val cachedShelves = getModuleEventsCache(shelfCacheKey).orEmpty()
             if (!isUserRefresh) {
                 if (cachedData != null) {
@@ -1468,6 +1339,7 @@ class HomeViewModel(
                         }
                         val next = cur.copy(
                             isLoading = false,
+                            isRefreshing = false,
                             error = null,
                             overviewStats = cachedData.overviewStats,
                             eventsByType = cachedData.eventsByType,
@@ -1850,7 +1722,7 @@ class HomeViewModel(
                     }
 
                     var committedStage2: HomeUiState? = null
-                    val hadNoCamerasBefore = stage2Snap.cameraList.isEmpty()
+                    val hadNoCamerasBefore = hadNoCamerasAtStart || stage2Snap.cameraList.isEmpty()
                     _uiState.update { cur ->
                         if (!cur.matchesFilter(filter, serviceId, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs)) {
                             return@update cur
@@ -1903,13 +1775,19 @@ class HomeViewModel(
                         fromNetwork = cameraResponse?.isSuccessful == true
                     )
 
-                    if (hadNoCamerasBefore && permittedCameraList.isNotEmpty() && latestState.favoriteCameraIds.isNotEmpty()) {
+                    val hasMissingFavoriteSnapshot = latestState.favoriteCameraIds.any { favId ->
+                        permittedCameraList.any { it.id == favId } &&
+                            !latestState.cameraSnapshots.containsKey(favId) &&
+                            !isRecentlyConfirmedNoImage(favId)
+                    }
+                    if ((hadNoCamerasBefore || hasMissingFavoriteSnapshot) &&
+                        permittedCameraList.isNotEmpty() &&
+                        latestState.favoriteCameraIds.isNotEmpty()
+                    ) {
                         refreshFavoriteCameraSnapshots(latestState.favoriteCameraIds)
                     }
 
-                    if (canUseRepoCache &&
-                        (overviewResponse?.isSuccessful == true || byTypeSucceeded || fallbackByType != null || recentEventsSucceeded)
-                    ) {
+                    if (overviewResponse?.isSuccessful == true || byTypeSucceeded || fallbackByType != null || recentEventsSucceeded) {
                         val newCachedData = CachedHomeData(
                             overviewStats = latestState.overviewStats,
                             eventsByType = latestState.eventsByType,
@@ -1922,7 +1800,15 @@ class HomeViewModel(
                             totalAiTasks = totalTasks,
                             updatedAt = System.currentTimeMillis()
                         )
-                        dashboardRepository.saveHomeData(filter, serviceId, newCachedData)
+                        dashboardRepository.saveHomeData(
+                            filter = filter,
+                            serviceId = serviceId,
+                            data = newCachedData,
+                            customDateStartMs = customDateStartMs,
+                            customDateEndMs = customDateEndMs,
+                            customRangeFromMs = customRangeFromMs,
+                            customRangeToMs = customRangeToMs
+                        )
                     }
                 }
             } catch (e: CancellationException) {
@@ -2163,9 +2049,7 @@ class HomeViewModel(
                 committedModuleMap?.let { putModuleEventsCache(cacheKey, it) }
 
                 // Lưu kèm các hàng bài AI vào disk cache để lần mở app tiếp theo hiển thị tức thì 0ms
-                if (didChangeShelves &&
-                    matchesGlobalCustomFilter(filter, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs)
-                ) {
+                if (didChangeShelves) {
                     val latest = _uiState.value
                     if (latest.matchesFilter(filter, serviceId, customDateStartMs, customDateEndMs, customRangeFromMs, customRangeToMs) &&
                         UserSession.accessToken.isNotEmpty()
@@ -2184,7 +2068,11 @@ class HomeViewModel(
                                 runningAiTasks = latest.runningAiTasks,
                                 totalAiTasks = latest.totalAiTasks,
                                 updatedAt = System.currentTimeMillis()
-                            )
+                            ),
+                            customDateStartMs = customDateStartMs,
+                            customDateEndMs = customDateEndMs,
+                            customRangeFromMs = customRangeFromMs,
+                            customRangeToMs = customRangeToMs
                         )
                     }
                 }
@@ -2202,36 +2090,8 @@ class HomeViewModel(
         }
     }
 
-    private fun isPrivateOrLoopbackHost(host: String): Boolean {
-        val h = host.trim().lowercase()
-        if (h.isEmpty()) return false
-        if (h == "localhost" || h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.")) {
-            return true
-        }
-        if (h.startsWith("172.")) {
-            val second = h.removePrefix("172.").substringBefore('.').toIntOrNull()
-            if (second != null && second in 16..31) return true
-        }
-        return false
-    }
-
-    /**
-     * Khớp hoàn toàn với `fetchMonitorList` trong `web_bundle.js`:
-     * - Tuyệt đối không fallback sang `srv.privateHost` (IP nội bộ của AI Box khiến app treo chờ TCP timeout).
-     * - Nếu domain đang đăng nhập là tên miền Internet công khai mà `srv.publicHost` lại khai báo IP nội bộ LAN/loopback,
-     *   bỏ qua ngay ở 0ms và dùng số liệu từ `overviewStats`.
-     */
-    private fun resolveReachableExternalMonitorUrl(srv: AIServiceModel): String? {
-        val pub = srv.publicHost.trim().trimEnd('/')
-        if (pub.isEmpty()) return null
-        if (pub.startsWith("/")) return "$pub/api/Monitor"
-        val parsedExt = pub.toHttpUrlOrNull() ?: return null
-        val mainDomainHost = UserSession.domain.trim().toHttpUrlOrNull()?.host.orEmpty()
-        if (isPrivateOrLoopbackHost(parsedExt.host) && !isPrivateOrLoopbackHost(mainDomainHost)) {
-            return null
-        }
-        return "$pub/api/Monitor"
-    }
+    private fun resolveReachableExternalMonitorUrl(srv: AIServiceModel): String? =
+        HostResolver.resolveReachableExternalMonitorUrl(srv.publicHost, UserSession.domain)
 
     private fun resolveMonitorCountsFromOverview(
         overviewStats: List<VmsCountOverviewModel>,
@@ -2667,8 +2527,15 @@ class HomeViewModel(
         )
     }
 
+    override fun onCleared() {
+        webSocketManager.setReportsActive(false, "home")
+        realtimeTriggerChannel.close()
+        super.onCleared()
+    }
+
     companion object {
         private const val TAG = "HomeViewModel"
+        private const val NO_IMAGE_RECHECK_INTERVAL_MS = 10 * 60_000L
         private const val MAX_MODULE_EVENTS_CACHE_ENTRIES = 16
         private const val MAX_RECENT_EVENTS = 5
         private const val FAST_RECENT_BATCH_SIZE = 15
@@ -2686,7 +2553,6 @@ class HomeViewModel(
             initializer {
                 val application = this[APPLICATION_KEY] as TenliApp
                 HomeViewModel(
-                    application = application,
                     dashboardRepository = application.container.dashboardRepository,
                     webSocketManager = application.container.webSocketManager
                 )

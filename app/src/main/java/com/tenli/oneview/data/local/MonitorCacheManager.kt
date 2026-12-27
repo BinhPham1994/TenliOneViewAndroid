@@ -79,8 +79,39 @@ object MonitorCacheManager {
     private var inMemoryMonitorData: CachedMonitorData? = null
 
     private val snapshotMap = ConcurrentHashMap<Int, SnapshotCacheItem>()
+    /** Lock riêng cho việc đọc/dọn đĩa snapshot để clearInMemorySync() trên Main thread lúc logout không bị chặn bởi disk IO. */
+    private val snapshotLoadLock = Any()
     /** Đánh dấu thời điểm camera đã được cập nhật snapshot thực tế trong phiên mở app hiện tại */
     private val sessionRefreshedAtMap = ConcurrentHashMap<Int, Long>()
+    /** Cache tỉ lệ khung hình live ('contain' = true, 'cover' = false) theo cameraId, tự xoá khi đăng xuất */
+    private val cameraFitRatioCache = ConcurrentHashMap<Int, Boolean>()
+
+    private const val PREF_CAMERA_DISPLAY = "tenli_camera_prefs"
+    private const val KEY_CAMERA_FIT_RATIO_PREFIX = "camera_fit_ratio_"
+
+    fun getCameraFitOriginalRatioInMemory(cameraId: Int): Boolean? =
+        cameraFitRatioCache[cameraId]
+
+    suspend fun getCameraFitOriginalRatio(context: Context, cameraId: Int): Boolean {
+        cameraFitRatioCache[cameraId]?.let { return it }
+        val appCtx = context.applicationContext
+        return withContext(Dispatchers.IO) {
+            val prefs = appCtx.getSharedPreferences(PREF_CAMERA_DISPLAY, Context.MODE_PRIVATE)
+            val isContain = prefs.getString("$KEY_CAMERA_FIT_RATIO_PREFIX$cameraId", "cover") == "contain"
+            cameraFitRatioCache[cameraId] = isContain
+            isContain
+        }
+    }
+
+    fun setCameraFitOriginalRatio(context: Context, cameraId: Int, isOriginalRatio: Boolean) {
+        cameraFitRatioCache[cameraId] = isOriginalRatio
+        val appCtx = context.applicationContext
+        ioScope.launch {
+            appCtx.getSharedPreferences(PREF_CAMERA_DISPLAY, Context.MODE_PRIVATE).edit {
+                putString("$KEY_CAMERA_FIT_RATIO_PREFIX$cameraId", if (isOriginalRatio) "contain" else "cover")
+            }
+        }
+    }
 
     private class BoundedThreadSafeSet(private val maxSize: Int) : AbstractMutableSet<String>() {
         private val lock = Any()
@@ -246,65 +277,77 @@ object MonitorCacheManager {
         loadSnapshotsLocked(context)
     }
 
-    @Synchronized
     private fun loadSnapshotsLocked(context: Context) {
-        if (snapshotsLoaded) return
-        val now = System.currentTimeMillis()
-        try {
-            deleteLegacySnapshotCacheFiles(context)
-            val parsed: Map<String, SnapshotCacheItem>? = JsonFileStore.read(gson, getSnapshotCacheFile(context), snapshotMapType)
-            if (parsed != null) {
-                parsed.forEach { (keyStr, item) ->
-                    val id = keyStr.toIntOrNull()
-                    if (id != null && id > 0 && item.link.isNotBlank() && item.link != "NO_IMAGE") {
-                        if (now - item.updatedAt <= SNAPSHOT_STORAGE_MAX_AGE_MS) {
-                            if (item.link.startsWith("file://")) {
-                                val rawPath = item.link.removePrefix("file://").substringBefore("?")
-                                val expectedSuffix = "/cam_${id}.jpg"
-                                if (rawPath.endsWith(expectedSuffix) && File(rawPath).exists()) {
-                                    snapshotMap[id] = item
+        synchronized(snapshotLoadLock) {
+            if (snapshotsLoaded) return
+            val expectedGen = UserSession.sessionGeneration
+            if (UserSession.accessToken.isEmpty()) return
+            val now = System.currentTimeMillis()
+            val loaded = HashMap<Int, SnapshotCacheItem>()
+            try {
+                deleteLegacySnapshotCacheFiles(context)
+                val parsed: Map<String, SnapshotCacheItem>? = JsonFileStore.read(gson, getSnapshotCacheFile(context), snapshotMapType)
+                if (parsed != null) {
+                    parsed.forEach { (keyStr, item) ->
+                        val id = keyStr.toIntOrNull()
+                        if (id != null && id > 0 && item.link.isNotBlank() && item.link != "NO_IMAGE") {
+                            if (now - item.updatedAt <= SNAPSHOT_STORAGE_MAX_AGE_MS) {
+                                if (item.link.startsWith("file://")) {
+                                    val rawPath = item.link.removePrefix("file://").substringBefore("?")
+                                    val expectedSuffix = "/cam_${id}.jpg"
+                                    if (rawPath.endsWith(expectedSuffix) && File(rawPath).exists()) {
+                                        loaded[id] = item
+                                    }
+                                } else {
+                                    loaded[id] = item
                                 }
-                            } else {
-                                snapshotMap[id] = item
                             }
                         }
                     }
                 }
-            }
-            // Nạp sẵn các ảnh chụp từ luồng live lưu trên đĩa (cam_{id}.jpg) vào RAM để tra cứu 0ms và dọn file hết hạn (> 7 ngày)
-            val dir = getSnapshotImageDir(context)
-            val files = dir.listFiles()
-            if (files != null) {
-                for (file in files) {
-                    val name = file.name
-                    if (name.startsWith("cam_") && name.endsWith(".tmp")) {
-                        if (now - file.lastModified() > ORPHAN_TMP_MAX_AGE_MS) {
-                            JsonFileStore.deleteFile(file)
-                        }
-                        continue
-                    }
-                    if (name.startsWith("cam_") && name.endsWith(".jpg")) {
-                        val lastMod = file.lastModified()
-                        if (now - lastMod > SNAPSHOT_STORAGE_MAX_AGE_MS || file.length() <= MIN_VALID_IMAGE_BYTES) {
-                            JsonFileStore.deleteFile(file)
+                // Nạp sẵn các ảnh chụp từ luồng live lưu trên đĩa (cam_{id}.jpg) vào RAM để tra cứu 0ms và dọn file hết hạn (> 7 ngày)
+                val dir = getSnapshotImageDir(context)
+                val files = dir.listFiles()
+                if (files != null) {
+                    for (file in files) {
+                        val name = file.name
+                        if (name.startsWith("cam_") && name.endsWith(".tmp")) {
+                            if (now - file.lastModified() > ORPHAN_TMP_MAX_AGE_MS) {
+                                JsonFileStore.deleteFile(file)
+                            }
                             continue
                         }
-                        val camId = name.removePrefix("cam_").removeSuffix(".jpg").toIntOrNull() ?: continue
-                        if (camId <= 0) continue
-                        val existing = snapshotMap[camId]
-                        if (existing == null || lastMod > existing.updatedAt) {
-                            snapshotMap[camId] = SnapshotCacheItem(
-                                link = "file://${file.absolutePath}?t=$lastMod",
-                                updatedAt = lastMod
-                            )
+                        if (name.startsWith("cam_") && name.endsWith(".jpg")) {
+                            val lastMod = file.lastModified()
+                            if (now - lastMod > SNAPSHOT_STORAGE_MAX_AGE_MS || file.length() <= MIN_VALID_IMAGE_BYTES) {
+                                JsonFileStore.deleteFile(file)
+                                continue
+                            }
+                            val camId = name.removePrefix("cam_").removeSuffix(".jpg").toIntOrNull() ?: continue
+                            if (camId <= 0) continue
+                            val existing = loaded[camId]
+                            if (existing == null || lastMod > existing.updatedAt) {
+                                loaded[camId] = SnapshotCacheItem(
+                                    link = "file://${file.absolutePath}?t=$lastMod",
+                                    updatedAt = lastMod
+                                )
+                            }
                         }
                     }
                 }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            } finally {
+                // Chỉ commit vào RAM khi phiên đăng nhập chưa đổi (không bị đăng xuất trong lúc đang đọc đĩa)
+                if (UserSession.accessToken.isNotEmpty() && UserSession.sessionGeneration == expectedGen) {
+                    for ((id, item) in loaded) {
+                        snapshotMap.compute(id) { _, existing ->
+                            if (existing == null || item.updatedAt > existing.updatedAt) item else existing
+                        }
+                    }
+                    snapshotsLoaded = true
+                }
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        } finally {
-            snapshotsLoaded = true
         }
     }
 
@@ -442,11 +485,12 @@ object MonitorCacheManager {
      * và lưu xuống đĩa nguyên tử (.tmp + rename dưới per-file lock) giống `captureImmediateFrame()` trong `LivePlayer.vue`.
      */
     fun saveCapturedCameraFrame(context: Context, cameraId: Int, bitmap: Bitmap) {
+        val expectedGen = UserSession.sessionGeneration
         if (UserSession.accessToken.isEmpty() || cameraId <= 0 || bitmap.width <= 0 || bitmap.height <= 0) return
         val appContext = context.applicationContext
         ioScope.launch {
             try {
-                if (UserSession.accessToken.isEmpty()) return@launch
+                if (UserSession.accessToken.isEmpty() || UserSession.sessionGeneration != expectedGen) return@launch
                 val maxDim = SNAPSHOT_MAX_DIMENSION_PX
                 val scale = minOf(1f, maxDim.toFloat() / bitmap.width.toFloat())
                 val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
@@ -460,7 +504,7 @@ object MonitorCacheManager {
                 } else {
                     bitmap
                 }
-                if (UserSession.accessToken.isEmpty()) {
+                if (UserSession.accessToken.isEmpty() || UserSession.sessionGeneration != expectedGen) {
                     if (!scaled.isRecycled) scaled.recycle()
                     return@launch
                 }
@@ -491,7 +535,12 @@ object MonitorCacheManager {
                         false
                     }
                 }
-                if (writtenOk && outFile.exists() && outFile.length() > MIN_VALID_IMAGE_BYTES) {
+                if (writtenOk &&
+                    outFile.exists() &&
+                    outFile.length() > MIN_VALID_IMAGE_BYTES &&
+                    UserSession.accessToken.isNotEmpty() &&
+                    UserSession.sessionGeneration == expectedGen
+                ) {
                     val fileUrl = "file://${outFile.absolutePath}?t=${System.currentTimeMillis()}"
                     // Đưa trực tiếp Bitmap vừa chụp vào MemoryCache của Coil cho cả thẻ lưới & màn hình Live
                     // để khi Back lại danh sách, ảnh hiển thị ngay lập tức (0ms) mà không cần đọc đĩa/giải mã lại JPEG
@@ -514,35 +563,43 @@ object MonitorCacheManager {
     }
 
     suspend fun saveMonitorData(context: Context, data: CachedMonitorData) {
+        val expectedGen = UserSession.sessionGeneration
         if (UserSession.accessToken.isEmpty()) return
         val stamped = if (data.updatedAt > 0L) data else data.copy(updatedAt = System.currentTimeMillis())
         inMemoryMonitorData = stamped
         EventCacheManager.cacheInMemory(cameras = stamped.cameraList, aiServices = stamped.aiServices)
         withContext(Dispatchers.IO) {
-            if (UserSession.accessToken.isEmpty()) return@withContext
+            if (UserSession.accessToken.isEmpty() || UserSession.sessionGeneration != expectedGen) return@withContext
             JsonFileStore.write(gson, getCacheFile(context), stamped)
         }
     }
 
     suspend fun getMonitorData(context: Context): CachedMonitorData? {
         inMemoryMonitorData?.let { return it }
+        val expectedGen = UserSession.sessionGeneration
         return withContext(Dispatchers.IO) {
             diskReadMutex.withLock {
                 inMemoryMonitorData?.let { return@withContext it }
-                JsonFileStore.read(gson, getCacheFile(context), CachedMonitorData::class.java)?.also { parsed ->
+                JsonFileStore.read(gson, getCacheFile(context), CachedMonitorData::class.java)?.let { parsed ->
+                    if (UserSession.accessToken.isEmpty() || UserSession.sessionGeneration != expectedGen) {
+                        return@withContext null
+                    }
                     inMemoryMonitorData = parsed
                     EventCacheManager.cacheInMemory(cameras = parsed.cameraList.orEmpty(), aiServices = parsed.aiServices.orEmpty())
+                    parsed
                 }
             }
         }
     }
 
+    /** Dọn sạch trạng thái RAM tức thì không khóa (an toàn gọi trên Main thread khi đăng xuất). */
     fun clearInMemorySync() {
         inMemoryMonitorData = null
         snapshotsLoaded = false
         persistJobRef.getAndSet(null)?.cancel()
         snapshotMap.clear()
         sessionRefreshedAtMap.clear()
+        cameraFitRatioCache.clear()
         failedPlaybackThumbUrls.clear()
         _favoriteCameraIds.value = emptySet()
     }

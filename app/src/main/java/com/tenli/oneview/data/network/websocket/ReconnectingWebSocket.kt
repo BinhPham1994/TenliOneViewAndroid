@@ -135,6 +135,9 @@ abstract class ReconnectingWebSocket(
         } catch (e: Exception) {
             isConnecting = false
             if (BuildConfig.DEBUG) Log.w(logTag, "Failed to open WebSocket: ${e.message}")
+            if (!manuallyDisconnected && !pausedForOffline) {
+                scheduleReconnectLocked()
+            }
         }
     }
 

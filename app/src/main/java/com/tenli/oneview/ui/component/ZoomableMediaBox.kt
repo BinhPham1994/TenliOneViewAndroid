@@ -85,7 +85,7 @@ fun ZoomableMediaBox(
     onTap: (() -> Unit)? = null,
     onDoubleTap: (() -> Unit)? = null,
     onZoomChanged: (Boolean) -> Unit = {},
-    overlay: @Composable BoxScope.(scale: Float, resetZoom: () -> Unit) -> Unit = { _, _ -> },
+    overlay: @Composable BoxScope.(scaleProvider: () -> Float, resetZoom: () -> Unit) -> Unit = { _, _ -> },
     content: @Composable BoxScope.() -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -304,15 +304,16 @@ fun ZoomableMediaBox(
             content = content
         )
 
+        val scaleProvider = remember { { scale } }
         ZoomOverlayHost(
-            scaleProvider = { scale },
+            scaleProvider = scaleProvider,
             resetZoom = resetZoomSmooth,
             overlay = overlay
         )
 
         if (showZoomBadge) {
             ZoomBadgeOverlay(
-                scaleProvider = { scale },
+                scaleProvider = scaleProvider,
                 badgeAlignment = badgeAlignment,
                 badgePadding = badgePadding,
                 onReset = resetZoomSmooth
@@ -325,9 +326,9 @@ fun ZoomableMediaBox(
 private fun BoxScope.ZoomOverlayHost(
     scaleProvider: () -> Float,
     resetZoom: () -> Unit,
-    overlay: @Composable BoxScope.(scale: Float, resetZoom: () -> Unit) -> Unit
+    overlay: @Composable BoxScope.(scaleProvider: () -> Float, resetZoom: () -> Unit) -> Unit
 ) {
-    overlay(scaleProvider(), resetZoom)
+    overlay(scaleProvider, resetZoom)
 }
 
 @Composable

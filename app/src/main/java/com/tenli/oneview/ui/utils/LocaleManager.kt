@@ -42,7 +42,7 @@ object LocaleManager {
         cachedLocale = languageCode
         _languageFlow.value = languageCode
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit(commit = true) { putString(KEY_LANG, languageCode) }
+        prefs.edit { putString(KEY_LANG, languageCode) }
 
         // Vẫn gọi dòng này để hỗ trợ Android 13+ (Hệ thống tự đổi)
         val appLocale = LocaleListCompat.forLanguageTags(languageCode)
@@ -51,7 +51,7 @@ object LocaleManager {
 
     fun updateResources(context: Context): Context {
         val lang = getLocale(context)
-        val locale = Locale(lang)
+        val locale = Locale.forLanguageTag(lang)
         Locale.setDefault(locale)
 
         val res = context.resources

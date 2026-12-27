@@ -1,9 +1,8 @@
 package com.tenli.oneview.ui.features.event
 
-import android.app.Application
 import android.util.Log
 import androidx.compose.runtime.Immutable
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewModelScope
@@ -18,6 +17,7 @@ import com.tenli.oneview.data.repository.EventRepository
 import com.tenli.oneview.model.network.AIServiceModel
 import com.tenli.oneview.model.network.CameraModel
 import com.tenli.oneview.model.network.EventData
+import com.tenli.oneview.ui.features.home.CustomTimeBounds
 import com.tenli.oneview.ui.features.home.TimeFilter
 import com.tenli.oneview.ui.utils.AiTypeHelper
 import com.tenli.oneview.util.EventBus
@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
 data class EventScreenUiState(
@@ -63,6 +64,8 @@ data class EventScreenUiState(
     val isRefreshing: Boolean = false,
     val isPaginating: Boolean = false,
     val hasMore: Boolean = true,
+    /** Bộ đếm đánh thức hiệu ứng phân trang khi lần tải đầu xong hẳn hoặc cursor tiến lên dù số item chưa đổi. */
+    val paginationVersion: Int = 0,
     val error: String? = null
 ) {
     val hasActiveFilter: Boolean
@@ -74,10 +77,9 @@ data class EventScreenUiState(
 
 @OptIn(FlowPreview::class)
 class EventViewModel(
-    application: Application,
     private val eventRepository: EventRepository,
     private val webSocketManager: WebSocketManager
-) : AndroidViewModel(application) {
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
         run {
@@ -112,6 +114,7 @@ class EventViewModel(
     val uiState: StateFlow<EventScreenUiState> = _uiState.asStateFlow()
 
     // Track last raw ID returned by API so pagination advances even past disabled AI event batches
+    private val requestGen = AtomicLong(0L)
     @Volatile private var lastFetchedRawId: Int? = null
     @Volatile private var lastFetchedRawIdByType: Map<String, Int?> = emptyMap()
     @Volatile private var exhaustedEventTypes: Set<String> = emptySet()
@@ -147,20 +150,6 @@ class EventViewModel(
                 this.customRangeFromMs == customRangeFromMs && this.customRangeToMs == customRangeToMs
             else -> true
         }
-    }
-
-    private fun matchesGlobalCustomFilter(
-        filter: TimeFilter,
-        customDateStartMs: Long,
-        customDateEndMs: Long,
-        customRangeFromMs: Long,
-        customRangeToMs: Long
-    ): Boolean = when (filter) {
-        TimeFilter.CUSTOM_DATE ->
-            TimeFilter.customDateStartMs == customDateStartMs && TimeFilter.customDateEndMs == customDateEndMs
-        TimeFilter.CUSTOM_RANGE ->
-            TimeFilter.customRangeFromMs == customRangeFromMs && TimeFilter.customRangeToMs == customRangeToMs
-        else -> true
     }
 
     init {
@@ -391,7 +380,9 @@ class EventViewModel(
             }
 
             val camerasForPerm = allCameras.ifEmpty { eventRepository.getCamerasInMemory() }
-            val inRangeBatch = batchData.filter { it.isWithinTimeRangeSeconds(fromSec, toSec) }
+            val inRangeBatch = batchData.filter {
+                !eventRepository.isEventReportedFalse(it.id) && it.isWithinTimeRangeSeconds(fromSec, toSec)
+            }
             val permittedBatch = UserPermissionManager.filterEventsByPermissions(inRangeBatch, camerasForPerm)
             for (ev in permittedBatch) {
                 if (seenKeys.add(ev.uniqueKey())) {
@@ -676,7 +667,9 @@ class EventViewModel(
             if (anySuccessful) {
                 val allCameras = eventRepository.getCamerasInMemory().ifEmpty { state.cameraList }
                 val permittedNew = UserPermissionManager.filterEventsByPermissions(
-                    events = rawEvents.filter { it.isWithinTimeRangeSeconds(from, to) },
+                    events = rawEvents.filter {
+                        !eventRepository.isEventReportedFalse(it.id) && it.isWithinTimeRangeSeconds(from, to)
+                    },
                     allCameras = allCameras
                 )
                 if (permittedNew.isNotEmpty()) {
@@ -730,7 +723,11 @@ class EventViewModel(
                                 aiServices = committedAiServices,
                                 updatedAt = System.currentTimeMillis()
                             ),
-                            cameraUuid = cameraUuid
+                            cameraUuid = cameraUuid,
+                            customDateStartMs = customDateStartMs,
+                            customDateEndMs = customDateEndMs,
+                            customRangeFromMs = customRangeFromMs,
+                            customRangeToMs = customRangeToMs
                         )
                     }
                 }
@@ -855,7 +852,8 @@ class EventViewModel(
         timeFilter: TimeFilter,
         serviceId: Int?,
         aiType: String?,
-        cameraUuid: String? = null
+        cameraUuid: String? = null,
+        customBounds: CustomTimeBounds? = null
     ) {
         if (savedFilterBeforeExternalNav == null) {
             val current = _uiState.value
@@ -874,7 +872,11 @@ class EventViewModel(
             filter = timeFilter,
             serviceId = serviceId,
             aiType = aiType,
-            cameraUuid = cameraUuid
+            cameraUuid = cameraUuid,
+            customDateStartMs = customBounds?.dateStartMs,
+            customDateEndMs = customBounds?.dateEndMs,
+            customRangeFromMs = customBounds?.rangeFromMs,
+            customRangeToMs = customBounds?.rangeToMs
         )
     }
 
@@ -940,11 +942,16 @@ class EventViewModel(
      * `false` thì chỉ tải khi trong state chưa có dữ liệu.
      */
     fun fetchInitialData(reloadMetadata: Boolean = true, isUserRefresh: Boolean = false) {
+        val gen = requestGen.incrementAndGet()
         initialFetchJob?.cancel()
         paginateJob?.cancel()
         pendingNetworkRefresh = false
-        if (UserSession.accessToken.isEmpty() || UserSession.domain.isEmpty()) return
+        if (UserSession.accessToken.isEmpty() || UserSession.domain.isEmpty()) {
+            _uiState.update { it.copy(isLoading = false, isRefreshing = false, isPaginating = false) }
+            return
+        }
         initialFetchJob = viewModelScope.launch(Dispatchers.IO) {
+            if (gen != requestGen.get()) return@launch
             lastFetchedRawId = null
             lastFetchedRawIdByType = emptyMap()
             exhaustedEventTypes = emptySet()
@@ -967,46 +974,43 @@ class EventViewModel(
                 customRangeFromMs = customRangeFromMs,
                 customRangeToMs = customRangeToMs
             )
-            val canUseRepoCache = matchesGlobalCustomFilter(
+
+            // 1. Ưu tiên hiển thị ngay dữ liệu từ RAM / Disk Cache (Stale-While-Revalidate) nếu có bản ghi hợp lệ
+            val cachedData = eventRepository.getEventData(
                 filter = filter,
+                serviceId = serviceId,
+                aiType = aiType,
+                cameraUuid = cameraUuid,
                 customDateStartMs = customDateStartMs,
                 customDateEndMs = customDateEndMs,
                 customRangeFromMs = customRangeFromMs,
                 customRangeToMs = customRangeToMs
             )
-
-            // 1. Ưu tiên hiển thị ngay dữ liệu từ RAM / Disk Cache (Stale-While-Revalidate) nếu có bản ghi hợp lệ
-            val cachedData = if (canUseRepoCache) {
-                eventRepository.getEventData(
-                    filter = filter,
-                    serviceId = serviceId,
-                    aiType = aiType,
-                    cameraUuid = cameraUuid
-                )
-            } else {
-                null
-            }
+            if (gen != requestGen.get()) return@launch
             if (cachedData != null && cachedData.events.isNotEmpty() && !isUserRefresh) {
                 val rawCachedCameras = cachedData.cameraList.ifEmpty {
                     eventRepository.getCamerasInMemory().ifEmpty { _uiState.value.cameraList }
                 }
                 val permittedCached = withContext(Dispatchers.Default) {
                     cachedData.events
-                        .filter { it.isWithinTimeRangeSeconds(from, to) }
+                        .filter { !eventRepository.isEventReportedFalse(it.id) && it.isWithinTimeRangeSeconds(from, to) }
                         .permittedDistinct(rawCachedCameras)
                 }
+                if (gen != requestGen.get()) return@launch
                 if (permittedCached.isNotEmpty()) {
                     lastFetchedRawId = permittedCached.lastOrNull()?.id
                     lastFetchedRawIdByType = permittedCached
                         .groupBy { it.type }
                         .mapValues { (_, list) -> list.minOfOrNull { it.id } }
                     _uiState.update {
+                        if (gen != requestGen.get()) return@update it
                         val permittedCameras = UserPermissionManager.filterPermittedCameras(rawCachedCameras)
                         val services = cachedData.aiServices.ifEmpty {
                             it.aiServices.ifEmpty { eventRepository.getAiServicesInMemory() }
                         }
                         it.copy(
                             isLoading = false,
+                            isRefreshing = false,
                             error = null,
                             cameraList = permittedCameras,
                             cameraNameMap = buildCameraNameMap(rawCachedCameras),
@@ -1017,6 +1021,7 @@ class EventViewModel(
                     }
                 } else {
                     _uiState.update {
+                        if (gen != requestGen.get()) return@update it
                         it.copy(
                             isLoading = true,
                             error = null,
@@ -1027,6 +1032,7 @@ class EventViewModel(
                 }
             } else if (!isUserRefresh) {
                 _uiState.update {
+                    if (gen != requestGen.get()) return@update it
                     it.copy(
                         isLoading = true,
                         error = null,
@@ -1136,6 +1142,7 @@ class EventViewModel(
                     }
 
                     val fetchedMaxId = newEvents.maxOfOrNull { it.id } ?: 0
+                    if (gen != requestGen.get()) return@coroutineScope
                     if (batchResult.apiSucceeded || newEvents.isNotEmpty() || cachedData == null) {
                         lastFetchedRawId = nextLastId
                         lastFetchedRawIdByType = batchResult.lastRawIdByType
@@ -1146,7 +1153,7 @@ class EventViewModel(
                         ?: earlyCameraResult?.exceptionOrNull()
                         ?: earlyAiServiceResult?.exceptionOrNull()
 
-                    if (UserSession.accessToken.isEmpty()) return@coroutineScope
+                    if (UserSession.accessToken.isEmpty() || gen != requestGen.get()) return@coroutineScope
 
                     val (stage1CameraNameMap, permittedNewEvents) = withContext(Dispatchers.Default) {
                         val nameMap = buildCameraNameMap(stage1AllCameras)
@@ -1158,7 +1165,7 @@ class EventViewModel(
 
                     var stage1Matched = false
                     _uiState.update { cur ->
-                        if (!cur.matchesFilter(
+                        if (gen != requestGen.get() || !cur.matchesFilter(
                                 filter = filter,
                                 serviceId = serviceId,
                                 cameraUuid = cameraUuid,
@@ -1296,6 +1303,7 @@ class EventViewModel(
                         }
                     }
 
+                    if (gen != requestGen.get()) return@coroutineScope
                     val finalEvents = committedStage2Events ?: return@coroutineScope
                     eventRepository.cacheInMemory(
                         events = finalEvents,
@@ -1304,7 +1312,7 @@ class EventViewModel(
                         fromNetwork = cameraResponse?.isSuccessful == true
                     )
 
-                    if (canUseRepoCache && (batchResult.apiSucceeded || newEvents.isNotEmpty())) {
+                    if (batchResult.apiSucceeded || newEvents.isNotEmpty()) {
                         eventRepository.saveEventData(
                             filter = filter,
                             serviceId = serviceId,
@@ -1315,16 +1323,31 @@ class EventViewModel(
                                 aiServices = aiServices,
                                 updatedAt = System.currentTimeMillis()
                             ),
-                            cameraUuid = cameraUuid
+                            cameraUuid = cameraUuid,
+                            customDateStartMs = customDateStartMs,
+                            customDateEndMs = customDateEndMs,
+                            customRangeFromMs = customRangeFromMs,
+                            customRangeToMs = customRangeToMs
                         )
+                    }
+                    // Đánh thức LaunchedEffect phân trang phòng trường hợp Stage 1 từng kích hoạt loadMore lúc initialFetchJob còn đang chạy
+                    if (gen == requestGen.get()) {
+                        _uiState.update { cur ->
+                            if (gen == requestGen.get() && cur.hasMore) {
+                                cur.copy(paginationVersion = cur.paginationVersion + 1)
+                            } else {
+                                cur
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error fetching initial events", e)
-                if (UserSession.accessToken.isEmpty()) return@launch
+                if (UserSession.accessToken.isEmpty() || gen != requestGen.get()) return@launch
                 _uiState.update {
+                    if (gen != requestGen.get()) return@update it
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
@@ -1341,8 +1364,10 @@ class EventViewModel(
         val currentState = _uiState.value
         if (currentState.isLoading || currentState.isPaginating || !currentState.hasMore || currentState.events.isEmpty()) return
 
+        val gen = requestGen.get()
         paginateJob?.cancel()
         paginateJob = viewModelScope.launch(Dispatchers.IO) {
+            if (gen != requestGen.get()) return@launch
             _uiState.update { it.copy(isPaginating = true, error = null) }
             try {
                 var resolvedTypes = resolveApiEventTypes(currentState.selectedAiType)
@@ -1386,6 +1411,7 @@ class EventViewModel(
                     currentExhaustedTypes = exhaustedEventTypes,
                     isLoadMore = true
                 )
+                if (gen != requestGen.get()) return@launch
                 if (currentState.selectedAiType.isNullOrBlank() &&
                     resolvedTypes.isEmpty() &&
                     batchResult.apiSucceeded &&
@@ -1400,6 +1426,7 @@ class EventViewModel(
                         serviceId = currentState.selectedServiceId,
                         hitUnfilteredCeiling = true
                     )
+                    if (gen != requestGen.get()) return@launch
                     if (discoveredTypes.isNotEmpty()) {
                         effectiveUnfilteredTypes = discoveredTypes
                         resolvedTypes = discoveredTypes
@@ -1419,7 +1446,10 @@ class EventViewModel(
                         )
                     }
                 }
+                if (gen != requestGen.get()) return@launch
                 val newEvents = batchResult.events
+                val cursorAdvanced = batchResult.lastRawId != startId ||
+                    batchResult.lastRawIdByType != fallbackCursors
                 if (batchResult.apiSucceeded) {
                     lastFetchedRawId = batchResult.lastRawId
                     lastFetchedRawIdByType = batchResult.lastRawIdByType
@@ -1430,7 +1460,7 @@ class EventViewModel(
                 }
 
                 _uiState.update { cur ->
-                    if (!cur.matchesFilter(
+                    if (gen != requestGen.get() || !cur.matchesFilter(
                             filter = currentState.selectedFilter,
                             serviceId = currentState.selectedServiceId,
                             cameraUuid = currentState.selectedCameraUuid,
@@ -1446,14 +1476,21 @@ class EventViewModel(
                     val merged = (cur.events + newEvents)
                         .distinctBy { ev -> ev.uniqueKey() }
                         .let { list -> if (resolvedTypes.size > 1) list.sortedWith(EventDescendingComparator) else list }
+                    val nextHasMore = if (batchResult.apiSucceeded) {
+                        batchResult.hasMore && (merged.size > cur.events.size || cursorAdvanced || batchResult.hadTransientError)
+                    } else {
+                        cur.hasMore
+                    }
+                    val shouldAdvanceEmptyCursor = batchResult.apiSucceeded &&
+                        !batchResult.hadTransientError &&
+                        nextHasMore &&
+                        merged.size == cur.events.size &&
+                        cursorAdvanced
                     cur.copy(
                         isPaginating = false,
                         events = merged,
-                        hasMore = if (batchResult.apiSucceeded) {
-                            batchResult.hasMore && (merged.size > cur.events.size || batchResult.hadTransientError)
-                        } else {
-                            cur.hasMore
-                        },
+                        hasMore = nextHasMore,
+                        paginationVersion = if (shouldAdvanceEmptyCursor) cur.paginationVersion + 1 else cur.paginationVersion,
                         error = batchResult.firstError?.toUserFriendlyMessage()?.takeIf { msg -> msg.isNotEmpty() }
                     )
                 }
@@ -1461,8 +1498,9 @@ class EventViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error loading more events", e)
-                if (UserSession.accessToken.isEmpty()) return@launch
+                if (UserSession.accessToken.isEmpty() || gen != requestGen.get()) return@launch
                 _uiState.update {
+                    if (gen != requestGen.get()) return@update it
                     it.copy(
                         isPaginating = false,
                         error = e.toUserFriendlyMessage().takeIf { msg -> msg.isNotEmpty() }
@@ -1470,6 +1508,11 @@ class EventViewModel(
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        realtimeTriggerChannel.close()
+        super.onCleared()
     }
 
     fun clearError() {
@@ -1491,7 +1534,6 @@ class EventViewModel(
             initializer {
                 val application = this[APPLICATION_KEY] as TenliApp
                 EventViewModel(
-                    application = application,
                     eventRepository = application.container.eventRepository,
                     webSocketManager = application.container.webSocketManager
                 )

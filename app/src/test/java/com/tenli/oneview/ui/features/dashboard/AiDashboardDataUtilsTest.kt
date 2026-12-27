@@ -318,17 +318,34 @@ class AiDashboardDataUtilsTest {
     }
 
     @Test
-    fun uniformKpiCounts_parsesStandardAndVariantLabels() {
+    fun uniformKpiCounts_parsesAndAccumulatesDuplicateVariantLabels() {
         val counts = AiDashboardDataUtils.buildUniformKpiCounts(
             listOf(
                 UniformCountByLabelModel(label = "all", count = 88.0),
                 UniformCountByLabelModel(label = "noUniform", count = 12.0),
-                UniformCountByLabelModel(label = "no_mask", count = 7.0)
+                UniformCountByLabelModel(label = "no_uniform", count = 3.0),
+                UniformCountByLabelModel(label = "no_mask", count = 7.0),
+                UniformCountByLabelModel(label = "noMask", count = 2.0)
             )
         )
         assertEquals(88L, counts.total)
-        assertEquals(12L, counts.noUniform)
-        assertEquals(7L, counts.noMask)
+        assertEquals(15L, counts.noUniform)
+        assertEquals(9L, counts.noMask)
+    }
+
+    @Test
+    fun formatCompactAxisTick_usesUsDecimalEvenUnderVietnameseLocale() {
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("vi-VN"))
+            assertEquals("1k", formatCompactAxisTick(1000))
+            assertEquals("1.5k", formatCompactAxisTick(1500))
+            assertEquals("2M", formatCompactAxisTick(2_000_000))
+            assertEquals("1.2M", formatCompactAxisTick(1_200_000))
+            assertEquals("950", formatCompactAxisTick(950))
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
     }
 
     @Test

@@ -5,18 +5,23 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.shareIn
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 class NetworkMonitor(context: Context, private val dispatcherProvider: DispatcherProvider) {
     private val appContext = context.applicationContext
     private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val monitorScope = CoroutineScope(SupervisorJob() + dispatcherProvider.io)
 
     init {
         init(appContext)
@@ -75,7 +80,13 @@ class NetworkMonitor(context: Context, private val dispatcherProvider: Dispatche
                 runCatching { connectivityManager.unregisterNetworkCallback(callback) }
             }
         }
-    }.conflate().distinctUntilChanged().flowOn(dispatcherProvider.io)
+    }.conflate().distinctUntilChanged().flowOn(dispatcherProvider.io).shareIn(
+        scope = monitorScope,
+        // replayExpirationMillis = 0: khi không còn ai lắng nghe thì bỏ giá trị cũ,
+        // tránh collector mới nhận trạng thái mạng cũ (nháy "mất mạng" giả / làm mới trùng lặp)
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L, replayExpirationMillis = 0L),
+        replay = 1
+    )
 
     /**
      * Phát tín hiệu khi mạng mặc định của hệ thống đổi sang interface khác (vd. chuyển liền mạch Wi-Fi ↔ 4G/5G
@@ -110,7 +121,11 @@ class NetworkMonitor(context: Context, private val dispatcherProvider: Dispatche
                 runCatching { connectivityManager.unregisterNetworkCallback(callback) }
             }
         }
-    }.conflate().flowOn(dispatcherProvider.io)
+    }.conflate().flowOn(dispatcherProvider.io).shareIn(
+        scope = monitorScope,
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+        replay = 0
+    )
 
     companion object {
         @Volatile

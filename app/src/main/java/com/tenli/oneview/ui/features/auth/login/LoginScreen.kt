@@ -184,7 +184,7 @@ private fun LoginContent(
     isSplashActive: Boolean,
     onDomainChange: (String) -> Unit,
     onQrDomainScanned: (String) -> Unit,
-    onProceedToCredentialsStep: () -> Unit,
+    onProceedToCredentialsStep: () -> Boolean,
     onBackFromCredentialsStep: () -> Unit,
     onEmailChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
@@ -217,7 +217,7 @@ private fun LoginContent(
         onBackFromCredentialsStep()
     }
 
-    BackHandler(enabled = currentStep == LoginStep.CREDENTIALS) {
+    BackHandler(enabled = currentStep == LoginStep.CREDENTIALS && !uiState.isLoading) {
         onBackToDomainStep()
     }
 
@@ -245,18 +245,7 @@ private fun LoginContent(
     }
 
     val onNextStep: () -> Unit = {
-        if (uiState.domain.isBlank()) {
-            MobileTopPopupManager.error(
-                if (isVietnamese) "Vui lòng nhập domain dự án" else "Please enter project domain"
-            )
-        } else if (!LoginViewModel.isValidProjectDomain(uiState.domain)) {
-            MobileTopPopupManager.error(
-                if (isVietnamese) "Domain dự án không hợp lệ" else "Invalid project domain"
-            )
-        } else if (!NetworkMonitor.isNetworkAvailable()) {
-            MobileTopPopupManager.error(noNetworkMessage(!isVietnamese))
-        } else {
-            onProceedToCredentialsStep()
+        if (onProceedToCredentialsStep()) {
             focusManager.clearFocus()
             keyboardController?.hide()
         }

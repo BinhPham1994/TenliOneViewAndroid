@@ -62,6 +62,7 @@ import com.tenli.oneview.ui.component.rememberIsEnglish
 import com.tenli.oneview.ui.component.rememberShimmerProgressState
 import com.tenli.oneview.ui.component.shimmerBackground
 import com.tenli.oneview.ui.features.event.cameraUuidOrNull
+import com.tenli.oneview.ui.features.home.CustomTimeBounds
 import com.tenli.oneview.ui.features.home.MobileStatCard
 import com.tenli.oneview.ui.features.home.TimeFilter
 import com.tenli.oneview.ui.theme.LucideIcons
@@ -83,7 +84,7 @@ fun AiDashboardScreen(
     listState: LazyListState,
     isTabActive: Boolean = true,
     onEventClick: (Int) -> Unit,
-    onNavigateToEvents: (TimeFilter, Int?, String?, String?) -> Unit
+    onNavigateToEvents: (TimeFilter, Int?, String?, String?, CustomTimeBounds?) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isEn = rememberIsEnglish()
@@ -102,6 +103,8 @@ fun AiDashboardScreen(
     LaunchedEffect(isTabActive) {
         if (isTabActive) {
             viewModel.onTabBecameActive()
+        } else {
+            viewModel.onTabBecameInactive()
         }
     }
 
@@ -116,7 +119,7 @@ fun AiDashboardScreen(
             }
         }
     }
-    val sharedShimmerProgress = rememberShimmerProgressState(enabled = uiState.isLoading)
+    val sharedShimmerProgress = rememberShimmerProgressState(enabled = isTabActive && uiState.isLoading)
 
     val handleOpenModuleEvents: (String?) -> Unit = remember(
         uiState.selectedTimeFilter,
@@ -130,7 +133,13 @@ fun AiDashboardScreen(
                     uiState.selectedTimeFilter,
                     uiState.selectedServiceId,
                     sensorType,
-                    cameraUuid
+                    cameraUuid,
+                    CustomTimeBounds(
+                        dateStartMs = uiState.customDateStartMs,
+                        dateEndMs = uiState.customDateEndMs,
+                        rangeFromMs = uiState.customRangeFromMs,
+                        rangeToMs = uiState.customRangeToMs
+                    )
                 )
             }
         }
@@ -396,14 +405,8 @@ fun AiDashboardScreen(
             onSelect = { filter ->
                 showTimePickerSheet = false
                 when (filter) {
-                    TimeFilter.CUSTOM_DATE -> {
-                        TimeFilter.setCustomDate(uiState.customDateStartMs)
-                        showCustomDateModal = true
-                    }
-                    TimeFilter.CUSTOM_RANGE -> {
-                        TimeFilter.setCustomRange(uiState.customRangeFromMs, uiState.customRangeToMs)
-                        showCustomRangeModal = true
-                    }
+                    TimeFilter.CUSTOM_DATE -> showCustomDateModal = true
+                    TimeFilter.CUSTOM_RANGE -> showCustomRangeModal = true
                     else -> viewModel.setTimeFilter(filter)
                 }
             },
@@ -418,9 +421,13 @@ fun AiDashboardScreen(
             isDark = colors.isDark,
             onDismiss = { showCustomDateModal = false },
             onConfirm = { pickedMillis ->
-                TimeFilter.setCustomDate(pickedMillis)
+                val (dayStart, dayEnd) = TimeFilter.dayBounds(pickedMillis)
                 showCustomDateModal = false
-                viewModel.setTimeFilter(TimeFilter.CUSTOM_DATE)
+                viewModel.setTimeFilter(
+                    timeFilter = TimeFilter.CUSTOM_DATE,
+                    customDateStartMs = dayStart,
+                    customDateEndMs = dayEnd
+                )
             }
         )
     }
@@ -433,9 +440,13 @@ fun AiDashboardScreen(
             isDark = colors.isDark,
             onDismiss = { showCustomRangeModal = false },
             onConfirm = { fromMillis, toMillis ->
-                TimeFilter.setCustomRange(fromMillis, toMillis)
+                val (startMs, endMs) = if (fromMillis <= toMillis) fromMillis to toMillis else toMillis to fromMillis
                 showCustomRangeModal = false
-                viewModel.setTimeFilter(TimeFilter.CUSTOM_RANGE)
+                viewModel.setTimeFilter(
+                    timeFilter = TimeFilter.CUSTOM_RANGE,
+                    customRangeFromMs = startMs,
+                    customRangeToMs = endMs
+                )
             }
         )
     }

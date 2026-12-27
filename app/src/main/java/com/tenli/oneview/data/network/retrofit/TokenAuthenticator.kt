@@ -158,6 +158,10 @@ class TokenAuthenticator : Authenticator {
                     return null
                 }
 
+                // Mã hóa trước ngoài lock UserSession để không giữ monitor UserSession trong lúc gọi Android Keystore
+                val encryptedAccessToken = com.tenli.oneview.data.local.LocalSecretCipher.encrypt(tokenModel.token)
+                val encryptedRefreshToken = com.tenli.oneview.data.local.LocalSecretCipher.encrypt(tokenModel.token)
+
                 // Kiểm tra phiên + cập nhật UserSession & SharedPreferences nguyên tử dưới lock của UserSession
                 // để không ghi đè "zombie token" nếu người dùng bấm Đăng xuất hoặc đổi tài khoản trong lúc chờ HTTP re-login
                 val committed = synchronized(UserSession) {
@@ -171,8 +175,8 @@ class TokenAuthenticator : Authenticator {
                         UserSession.refreshToken = tokenModel.token
                         try {
                             GlobalData.preferences.edit {
-                                putString(AppKeys.ACCESS_TOKEN_KEY, tokenModel.token)
-                                putString(AppKeys.REFRESH_TOKEN_KEY, tokenModel.token)
+                                putString(AppKeys.ACCESS_TOKEN_KEY, encryptedAccessToken)
+                                putString(AppKeys.REFRESH_TOKEN_KEY, encryptedRefreshToken)
                             }
                         } catch (e: Exception) {
                             Log.e(TAG, "Lưu token vào SharedPreferences lỗi: ${e.message}")
@@ -206,7 +210,7 @@ class TokenAuthenticator : Authenticator {
             return null
         }
 
-        if (!HostResolver.isMainBackendHost(reqUrl.host)) {
+        if (!HostResolver.shouldAttachAuthHeader(reqUrl)) {
             return null
         }
 
@@ -216,12 +220,20 @@ class TokenAuthenticator : Authenticator {
             return null
         }
 
+        // Request không mang Authorization (vd. ảnh presigned/public bị 401) tuyệt đối không kích hoạt re-login hay ép logout
+        val rawAuthHeader = response.request.header("Authorization")
+        if (rawAuthHeader.isNullOrBlank()) {
+            return null
+        }
+
         // Token thực tế đã gửi kèm request bị 401 (đọc từ request header thay vì biến toàn cục để chống đua luồng 401 lệch nhịp)
-        val failedToken = response.request.header("Authorization")
-            ?.removePrefix("Bearer ")
-            ?.removePrefix("bearer ")
-            ?.trim()
-            .orEmpty()
+        val failedToken = rawAuthHeader
+            .removePrefix("Bearer ")
+            .removePrefix("bearer ")
+            .trim()
+        if (failedToken.isEmpty()) {
+            return null
+        }
 
         val newToken = refreshAccessToken(failedToken)
         return if (newToken != null) {

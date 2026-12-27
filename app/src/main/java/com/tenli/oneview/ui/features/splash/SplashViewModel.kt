@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -30,6 +31,22 @@ class SplashViewModel(
     val uiState = _uiState.asStateFlow()
 
     /**
+     * ViewModelStore gắn với phiên đăng nhập hiện tại nhưng được giữ sống trong SplashViewModel (Activity-retained):
+     * - KHÔNG bị xóa khi đổi ngôn ngữ / Activity.recreate() hay config change nhỏ (giữ nguyên tab & state).
+     * - Bị xóa sạch chủ động khi gọi [logout] hoặc khi Activity kết thúc hoàn toàn ([onCleared]).
+     */
+    private var sessionViewModelStore: ViewModelStore? = null
+
+    fun getOrCreateSessionViewModelStore(): ViewModelStore {
+        return sessionViewModelStore ?: ViewModelStore().also { sessionViewModelStore = it }
+    }
+
+    private fun clearSessionViewModelStore() {
+        sessionViewModelStore?.clear()
+        sessionViewModelStore = null
+    }
+
+    /**
      * Xác định đích điều hướng ngay tức thì từ phiên đăng nhập đã được khôi phục trong [UserSession]
      * để tắt Splash screen ngay ở Frame 1 thay vì phải chờ nhảy qua IO thread rồi recompose lại.
      */
@@ -54,6 +71,7 @@ class SplashViewModel(
             null
         }
         MobileTopPopupManager.dismissIfError()
+        clearSessionViewModelStore()
         _uiState.update { it.copy(destination = SplashDestination.Login) }
 
         if (snapshot != null) {
@@ -61,6 +79,11 @@ class SplashViewModel(
                 authRepository.clearSessionCachesAndPushToken(snapshot)
             }
         }
+    }
+
+    override fun onCleared() {
+        clearSessionViewModelStore()
+        super.onCleared()
     }
 
     companion object {

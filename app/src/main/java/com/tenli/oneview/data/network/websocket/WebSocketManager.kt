@@ -501,12 +501,15 @@ class WebSocketManager(
             reportClients.clear()
         }
 
-        _cameraStatusMap.value = emptyMap()
-        _recordStatusMap.value = emptyMap()
+        activeReportConsumers.clear()
+        activeReportConsumers.add("home")
+
         synchronized(reportLock) {
             captureStatusLabelMap.clear()
             recordStatusLabelMap.clear()
             captureRedLatchSet.clear()
+            _cameraStatusMap.value = emptyMap()
+            _recordStatusMap.value = emptyMap()
         }
     }
 

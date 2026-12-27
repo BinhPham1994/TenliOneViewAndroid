@@ -489,6 +489,9 @@ object MediaActionHelper {
                 }
                 resolver.update(uri, doneValues, null, null)
                 true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
             } catch (e: Throwable) {
                 runCatching { resolver.delete(uri, null, null) }
                 false
@@ -512,6 +515,9 @@ object MediaActionHelper {
                     null
                 )
                 true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                runCatching { outFile.delete() }
+                throw e
             } catch (e: Throwable) {
                 runCatching { outFile.delete() }
                 false

@@ -6,6 +6,7 @@ import com.google.gson.Gson
 import com.tenli.oneview.model.network.UserData
 import com.tenli.oneview.model.network.UserPermissions
 import com.tenli.oneview.ui.utils.AppKeys
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Phiên đăng nhập hiện tại (in-memory).
@@ -19,6 +20,14 @@ object UserSession {
     @Volatile var domain: String = ""
     @Volatile var savedUsername: String = ""
     @Volatile var savedPassword: String = ""
+
+    /**
+     * Thế hệ phiên tăng đơn điệu mỗi lần thiết lập hoặc xoá phiên đăng nhập,
+     * dùng để chặn các tác vụ nền (cache/network/bitmap) của phiên cũ ghi đè sang phiên mới.
+     */
+    private val _sessionGeneration = AtomicLong(0L)
+    val sessionGeneration: Long
+        get() = _sessionGeneration.get()
 
     private val gson: Gson
         get() = GlobalData.sessionGson
@@ -34,6 +43,7 @@ object UserSession {
         savedUsername: String = this.savedUsername,
         savedPassword: String = this.savedPassword
     ) {
+        _sessionGeneration.incrementAndGet()
         this.userData = userData
         this.accessToken = accessToken
         this.refreshToken = refreshToken
@@ -54,8 +64,8 @@ object UserSession {
     fun ensureRestored(prefs: SharedPreferences? = runCatching { GlobalData.preferences }.getOrNull()) {
         val sp = prefs ?: return
         if (accessToken.isNotEmpty() || refreshToken.isNotEmpty()) return
-        accessToken = sp.getString(AppKeys.ACCESS_TOKEN_KEY, "").orEmpty()
-        refreshToken = sp.getString(AppKeys.REFRESH_TOKEN_KEY, "").orEmpty()
+        accessToken = LocalSecretCipher.decrypt(sp.getString(AppKeys.ACCESS_TOKEN_KEY, ""))
+        refreshToken = LocalSecretCipher.decrypt(sp.getString(AppKeys.REFRESH_TOKEN_KEY, ""))
         val rawDomain = sp.getString(DOMAIN_KEY, "").orEmpty().trim()
         domain = if (rawDomain.isNotEmpty() &&
             !rawDomain.startsWith("http://", ignoreCase = true) &&
@@ -66,7 +76,10 @@ object UserSession {
             rawDomain
         }
         savedUsername = sp.getString(AppKeys.USERNAME_KEY, "").orEmpty()
-        savedPassword = sp.getString(AppKeys.PASSWORD_KEY, "").orEmpty()
+        savedPassword = LocalSecretCipher.decrypt(sp.getString(AppKeys.PASSWORD_KEY, ""))
+        if (accessToken.isNotEmpty() || refreshToken.isNotEmpty()) {
+            _sessionGeneration.incrementAndGet()
+        }
         val userDataJson = sp.getString(AppKeys.USER_DATA_KEY, null)
         if (!userDataJson.isNullOrEmpty() && userData == null) {
             userData = runCatching {
@@ -113,6 +126,7 @@ object UserSession {
 
     @Synchronized
     fun clear() {
+        _sessionGeneration.incrementAndGet()
         userData = null
         accessToken = ""
         refreshToken = ""

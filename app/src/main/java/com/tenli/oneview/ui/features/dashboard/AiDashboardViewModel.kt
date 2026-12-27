@@ -1,10 +1,8 @@
 package com.tenli.oneview.ui.features.dashboard
 
-import android.app.Application
 import android.util.Log
-import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewModelScope
@@ -54,99 +52,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-enum class DashboardKpiIcon {
-    TOTAL,
-    MORNING_PEAK,
-    AFTERNOON_PEAK,
-    ACTIVE_CAMERAS,
-    CAR,
-    TRUCK,
-    MOTORBIKE,
-    USERS,
-    STRANGER,
-    PERSON_IN,
-    PERSON_OUT,
-    BALANCE,
-    ALERT,
-    FLAME,
-    SHIELD_CHECK,
-    SHIELD_ALERT
-}
-
-@Immutable
-data class DashboardKpiCardModel(
-    val id: String,
-    val labelVi: String,
-    val labelEn: String,
-    val valueVi: String,
-    val valueEn: String = valueVi,
-    val accentColor: Color,
-    val icon: DashboardKpiIcon
-)
-
-enum class DashboardTrendMode {
-    SINGLE_AREA_LINE,
-    DUAL_IN_OUT_BAR
-}
-
-enum class DashboardSecondaryChartType {
-    NONE,
-    HORIZONTAL_BAR,
-    GROUP_RECOGNITION
-}
-
-enum class DashboardSecondaryChartPlacement {
-    BEFORE_CAMERA,
-    AFTER_CAMERA
-}
-
-@Immutable
-data class AiDashboardUiState(
-    val isLoading: Boolean = true,
-    val isKpiLoading: Boolean = true,
-    val isTrendLoading: Boolean = true,
-    val isSecondaryChartLoading: Boolean = false,
-    val isCameraChartLoading: Boolean = true,
-    val isRefreshing: Boolean = false,
-    val error: String? = null,
-    val availableModules: List<AiModuleOption> = emptyList(),
-    val selectedModule: AiModuleOption? = null,
-    val selectedTimeFilter: TimeFilter = TimeFilter.TODAY,
-    val customDateStartMs: Long = TimeFilter.customDateStartMs,
-    val customDateEndMs: Long = TimeFilter.customDateEndMs,
-    val customRangeFromMs: Long = TimeFilter.customRangeFromMs,
-    val customRangeToMs: Long = TimeFilter.customRangeToMs,
-    val selectedServiceId: Int? = null,
-    val aiServices: List<AIServiceModel> = emptyList(),
-    val cameraNameMap: Map<String, String> = emptyMap(),
-    val moduleEventCountsToday: Map<String, Long> = emptyMap(),
-    val kpiCards: List<DashboardKpiCardModel> = emptyList(),
-    val trendMode: DashboardTrendMode = DashboardTrendMode.SINGLE_AREA_LINE,
-    val trendLabels: List<String> = emptyList(),
-    val isHourlyTrend: Boolean = true,
-    val primaryTrendValues: List<Int> = emptyList(),
-    val secondaryTrendValues: List<Int> = emptyList(),
-    val primaryTrendColor: Color = BrandAccent,
-    val secondaryTrendColor: Color = OrangeDeep,
-    val trendTitleVi: String = "",
-    val trendTitleEn: String = "",
-    val secondaryChartType: DashboardSecondaryChartType = DashboardSecondaryChartType.NONE,
-    val secondaryChartPlacement: DashboardSecondaryChartPlacement = DashboardSecondaryChartPlacement.BEFORE_CAMERA,
-    val secondaryChartTitleVi: String = "",
-    val secondaryChartTitleEn: String = "",
-    val secondaryChartBars: List<DashboardBarEntry> = emptyList(),
-    val faceGroupRecognitionEntries: List<DashboardGroupRecognitionEntry> = emptyList(),
-    val cameraChartTitleVi: String = "",
-    val cameraChartTitleEn: String = "",
-    val cameraChartIsDual: Boolean = false,
-    val cameraChartBars: List<DashboardBarEntry> = emptyList(),
-    val recentEvents: List<EventData> = emptyList()
-)
-
 class AiDashboardViewModel(
-    application: Application,
     private val dashboardRepository: DashboardRepository
-) : AndroidViewModel(application) {
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AiDashboardUiState())
     val uiState: StateFlow<AiDashboardUiState> = _uiState.asStateFlow()
@@ -182,31 +90,98 @@ class AiDashboardViewModel(
 
     @Volatile
     private var lastLoadedKey: String? = null
+    /** Lần tải gần nhất có một phần truy vấn lỗi -> tải lại khi có mạng trở lại, nhưng không tải lại mỗi lần vào tab. */
+    private var lastLoadWasPartial = false
+    private var isTabActive = false
+    private var monitorsLastAttemptSucceeded = false
+    /** Đánh dấu người dùng đã chủ động đổi bài AI trong phiên hiện tại (không bị ghi đè khi đồng bộ quyền). */
+    private var userExplicitlySelectedModuleInSession = false
 
     private data class CachedDashboardEntry(
         val payload: ComputedDashboardPayload,
         val fetchedAtMs: Long
     )
 
+    private class RequestHealthTracker {
+        val successCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val failureCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val firstError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+
+        fun recordSuccess() {
+            successCount.incrementAndGet()
+        }
+
+        fun recordFailure(t: Throwable?) {
+            failureCount.incrementAndGet()
+            if (t != null) firstError.compareAndSet(null, t)
+        }
+    }
+
     private val payloadCache = ConcurrentHashMap<String, CachedDashboardEntry>()
+    private val activeRequestHealth = ConcurrentHashMap<Long, RequestHealthTracker>()
+
+    private suspend fun <T> trackedApiList(
+        seq: Long,
+        block: suspend () -> retrofit2.Response<List<T>>
+    ): List<T> {
+        val result = safeApiCall { block() }
+        val tracker = activeRequestHealth[seq]
+        return result.fold(
+            onSuccess = { resp ->
+                tracker?.recordSuccess()
+                resp.body().orEmpty()
+            },
+            onFailure = { err ->
+                tracker?.recordFailure(err)
+                emptyList()
+            }
+        )
+    }
 
     init {
         UserPermissionManager.syncFromUserSession()
         syncAvailableModulesAndDefault()
         observePermissionChanges()
+        observeEventBus()
     }
 
     private fun observePermissionChanges() {
         viewModelScope.launch {
             UserPermissionManager.permissionState.collect {
-                val previousKey = _uiState.value.selectedModule?.key
                 payloadCache.clear()
                 lastLoadedKey = null
                 syncAvailableModulesAndDefault()
                 val newKey = _uiState.value.selectedModule?.key
-                if (hasInitialized && newKey != null && newKey != previousKey) {
+                if (hasInitialized && newKey != null) {
                     loadDashboard(forceRefresh = true)
                 }
+            }
+        }
+    }
+
+    private fun observeEventBus() {
+        viewModelScope.launch {
+            com.tenli.oneview.util.EventBus.networkRestored.collect {
+                if (hasInitialized && (_uiState.value.error != null || lastLoadedKey == null || lastLoadWasPartial)) {
+                    loadDashboard(forceRefresh = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            com.tenli.oneview.util.EventBus.eventReportedFalse.collect { eventId ->
+                payloadCache.clear()
+                lastLoadedKey = null
+                _uiState.update { state ->
+                    if (state.recentEvents.any { it.id == eventId }) {
+                        state.copy(recentEvents = state.recentEvents.filter { it.id != eventId })
+                    } else {
+                        state
+                    }
+                }
+                if (hasInitialized && isTabActive && _uiState.value.selectedModule != null) {
+                    loadDashboard(forceRefresh = true, silentRefresh = true)
+                }
+                // Tab đang ẩn: lastLoadedKey = null nên onTabBecameActive() sẽ tự tải lại khi người dùng quay lại
             }
         }
     }
@@ -381,6 +356,8 @@ class AiDashboardViewModel(
     private fun updateSection(seq: Long, block: (AiDashboardUiState) -> AiDashboardUiState) {
         if (seq != requestSeq.get()) return
         _uiState.update { state ->
+            // Kiểm tra lại seq bên trong update() nguyên tử để chặn tuyệt đối race condition ghi đè bài AI mới
+            if (seq != requestSeq.get()) return@update state
             val next = block(state)
             next.copy(
                 isLoading = next.isKpiLoading ||
@@ -418,10 +395,14 @@ class AiDashboardViewModel(
         )
 
     private fun switchFilterAndLoad(transform: (AiDashboardUiState) -> AiDashboardUiState) {
+        // Vô hiệu hóa mọi request đang chạy của bài AI cũ TRƯỚC khi cập nhật state
+        requestSeq.incrementAndGet()
+        loadJob?.cancel()
+
         val nextState = transform(_uiState.value)
         val module = nextState.selectedModule
         if (module == null) {
-            _uiState.value = nextState.copy(isLoading = false, isRefreshing = false, error = null)
+            _uiState.update { nextState.copy(isLoading = false, isRefreshing = false, error = null) }
             return
         }
 
@@ -430,19 +411,17 @@ class AiDashboardViewModel(
         if (cached != null) {
             // Hiển thị ngay lập tức dữ liệu cache (0ms) cho bài AI / bộ lọc đã từng tải
             val freshPayload = updateActiveMonitorsInPayload(cached.payload, module, nextState.selectedServiceId)
-            _uiState.value = applyPayloadToState(nextState, freshPayload, isLoading = false, isRefreshing = false)
+            _uiState.update { applyPayloadToState(nextState, freshPayload, isLoading = false, isRefreshing = false) }
             lastLoadedKey = filterKey
             val ageMs = System.currentTimeMillis() - cached.fetchedAtMs
             if (ageMs < CACHE_TTL_MS) {
-                loadJob?.cancel()
-                requestSeq.incrementAndGet()
                 return
             }
             // Cache hơi cũ -> vẫn giữ UI mượt không chớp skeleton, âm thầm làm mới nền
             loadDashboard(forceRefresh = true, isPullRefresh = false, silentRefresh = true)
         } else {
             // Chưa có cache -> chuyển ngay sang skeleton của bài AI mới (không giữ lại dữ liệu bài cũ gây cảm giác treo)
-            _uiState.value = clearModuleDataForLoading(nextState, module)
+            _uiState.update { clearModuleDataForLoading(nextState, module) }
             loadDashboard(forceRefresh = true, isPullRefresh = false, silentRefresh = false)
         }
     }
@@ -465,11 +444,19 @@ class AiDashboardViewModel(
         val validCurrent = currentSelected?.let { cur ->
             active.firstOrNull { it.key == cur.key }
         }
-        val defaultModule = validCurrent ?: run {
-            val busiest = countsByModule.entries
-                .sortedByDescending { it.value }
-                .firstNotNullOfOrNull { entry -> active.firstOrNull { it.key == entry.key } }
-            busiest ?: active.firstOrNull()
+        val savedModule = dashboardRepository.getSelectedDashboardModuleKey()?.let { savedKey ->
+            active.firstOrNull { it.key == savedKey }
+        }
+        val defaultModule = when {
+            userExplicitlySelectedModuleInSession && validCurrent != null -> validCurrent
+            savedModule != null -> savedModule
+            validCurrent != null -> validCurrent
+            else -> {
+                val busiest = countsByModule.entries
+                    .sortedByDescending { it.value }
+                    .firstNotNullOfOrNull { entry -> active.firstOrNull { it.key == entry.key } }
+                busiest ?: active.firstOrNull()
+            }
         }
 
         val memCameras = dashboardRepository.getCamerasInMemory()
@@ -499,16 +486,25 @@ class AiDashboardViewModel(
     }
 
     fun onTabBecameActive() {
+        isTabActive = true
+        val prevKey = _uiState.value.selectedModule?.key
         syncAvailableModulesAndDefault()
+        val nextKey = _uiState.value.selectedModule?.key
         if (!hasInitialized) {
             hasInitialized = true
             loadDashboard(forceRefresh = false)
-        } else if (lastLoadedKey == null || _uiState.value.kpiCards.isEmpty()) {
+        } else if (lastLoadedKey == null || _uiState.value.kpiCards.isEmpty() || (nextKey != null && nextKey != prevKey)) {
             loadDashboard(forceRefresh = false)
         }
     }
 
+    fun onTabBecameInactive() {
+        isTabActive = false
+    }
+
     fun selectModule(module: AiModuleOption) {
+        userExplicitlySelectedModuleInSession = true
+        dashboardRepository.setSelectedDashboardModuleKey(module.key)
         val current = _uiState.value
         if (current.selectedModule?.key == module.key) return
         switchFilterAndLoad { state ->
@@ -516,48 +512,20 @@ class AiDashboardViewModel(
         }
     }
 
-    fun applyFilters(
-        serviceId: Int?,
+    fun setTimeFilter(
         timeFilter: TimeFilter,
-        moduleSensorType: String?
+        customDateStartMs: Long? = null,
+        customDateEndMs: Long? = null,
+        customRangeFromMs: Long? = null,
+        customRangeToMs: Long? = null
     ) {
-        val active = AiTypeHelper.activeModules
-        val resolvedModule = moduleSensorType?.let { st ->
-            active.firstOrNull { it.sensorType.equals(st, ignoreCase = true) || it.key.equals(st, ignoreCase = true) }
-        } ?: _uiState.value.selectedModule ?: active.firstOrNull()
-
-        switchFilterAndLoad { state ->
-            state.copy(
-                selectedServiceId = serviceId,
-                selectedTimeFilter = timeFilter,
-                customDateStartMs = TimeFilter.customDateStartMs,
-                customDateEndMs = TimeFilter.customDateEndMs,
-                customRangeFromMs = TimeFilter.customRangeFromMs,
-                customRangeToMs = TimeFilter.customRangeToMs,
-                selectedModule = resolvedModule,
-                error = null
-            )
-        }
-    }
-
-    fun setTimeFilter(timeFilter: TimeFilter) {
         switchFilterAndLoad { state ->
             state.copy(
                 selectedTimeFilter = timeFilter,
-                customDateStartMs = TimeFilter.customDateStartMs,
-                customDateEndMs = TimeFilter.customDateEndMs,
-                customRangeFromMs = TimeFilter.customRangeFromMs,
-                customRangeToMs = TimeFilter.customRangeToMs,
-                error = null
-            )
-        }
-    }
-
-    fun resetFilters() {
-        switchFilterAndLoad { state ->
-            state.copy(
-                selectedServiceId = null,
-                selectedTimeFilter = TimeFilter.TODAY,
+                customDateStartMs = customDateStartMs ?: state.customDateStartMs,
+                customDateEndMs = customDateEndMs ?: state.customDateEndMs,
+                customRangeFromMs = customRangeFromMs ?: state.customRangeFromMs,
+                customRangeToMs = customRangeToMs ?: state.customRangeToMs,
                 error = null
             )
         }
@@ -617,6 +585,8 @@ class AiDashboardViewModel(
         }
 
         val seq = requestSeq.incrementAndGet()
+        val health = RequestHealthTracker()
+        activeRequestHealth[seq] = health
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             val titles = placeholderTitlesFor(module)
@@ -811,7 +781,17 @@ class AiDashboardViewModel(
                 }
 
                 if (seq != requestSeq.get()) return@launch
+                val allCallsFailed = health.failureCount.get() > 0 && health.successCount.get() == 0
+                val partialFailure = health.failureCount.get() > 0
+                val resolvedError = if (allCallsFailed && !silentRefresh) {
+                    health.firstError.get()?.toUserFriendlyMessage()
+                        ?: if (com.tenli.oneview.util.NetworkMonitor.isNetworkAvailable()) null
+                        else com.tenli.oneview.util.noNetworkMessage()
+                } else {
+                    if (allCallsFailed) _uiState.value.error else null
+                }
                 _uiState.update { state ->
+                    if (seq != requestSeq.get()) return@update state
                     state.copy(
                         isLoading = false,
                         isKpiLoading = false,
@@ -819,17 +799,26 @@ class AiDashboardViewModel(
                         isSecondaryChartLoading = false,
                         isCameraChartLoading = false,
                         isRefreshing = false,
-                        error = null
+                        error = resolvedError
                     )
                 }
-                lastLoadedKey = filterKey
-                putCache(filterKey, snapshotPayloadFromState(_uiState.value))
+                // Chỉ lưu cache khi toàn bộ truy vấn chính thành công — tuyệt đối không cache dữ liệu 0 giả khi mất mạng/lỗi server.
+                // Nhưng vẫn đánh dấu đã tải khi có ít nhất một phần thành công, tránh 1 endpoint lỗi cố định (404/500)
+                // khiến mỗi lần vào tab đều tải lại toàn bộ từ mạng.
+                if (health.successCount.get() > 0) {
+                    lastLoadedKey = filterKey
+                    lastLoadWasPartial = partialFailure
+                }
+                if (!partialFailure) {
+                    putCache(filterKey, snapshotPayloadFromState(_uiState.value))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (seq != requestSeq.get()) return@launch
                 if (BuildConfig.DEBUG) Log.e(TAG, "loadDashboard failed", e)
                 _uiState.update {
+                    if (seq != requestSeq.get()) return@update it
                     it.copy(
                         isLoading = false,
                         isKpiLoading = false,
@@ -840,6 +829,8 @@ class AiDashboardViewModel(
                         error = if (silentRefresh) it.error else e.toUserFriendlyMessage()
                     )
                 }
+            } finally {
+                activeRequestHealth.remove(seq)
             }
         }
     }
@@ -855,47 +846,19 @@ class AiDashboardViewModel(
         return cachedCameras
     }
 
-    private fun isPrivateOrLoopbackHost(host: String): Boolean {
-        val h = host.trim().lowercase()
-        if (h.isEmpty()) return false
-        if (h == "localhost" ||
-            h == "host.docker.internal" ||
-            h.endsWith(".local") ||
-            h.endsWith(".internal") ||
-            h.startsWith("127.") ||
-            h.startsWith("10.") ||
-            h.startsWith("192.168.")
-        ) {
-            return true
-        }
-        if (h.startsWith("172.")) {
-            val second = h.removePrefix("172.").substringBefore('.').toIntOrNull()
-            if (second != null && second in 16..31) return true
-        }
-        return false
-    }
-
-    private fun resolveReachableExternalMonitorUrl(srv: AIServiceModel): String? {
-        val pub = srv.publicHost.trim().trimEnd('/')
-        if (pub.isEmpty()) return null
-        if (pub.startsWith("/")) return "$pub/api/Monitor"
-        val parsedExt = pub.toHttpUrlOrNull() ?: return null
-        val mainDomainHost = UserSession.domain.trim().toHttpUrlOrNull()?.host.orEmpty()
-        if (isPrivateOrLoopbackHost(parsedExt.host) && !isPrivateOrLoopbackHost(mainDomainHost)) {
-            return null
-        }
-        return "$pub/api/Monitor"
-    }
+    private fun resolveReachableExternalMonitorUrl(srv: AIServiceModel): String? =
+        com.tenli.oneview.data.network.retrofit.HostResolver
+            .resolveReachableExternalMonitorUrl(srv.publicHost, UserSession.domain)
 
     private fun refreshMonitorsInBackgroundIfNeeded(forceRefresh: Boolean) {
         val now = System.currentTimeMillis()
-        if (!forceRefresh && monitorsLastAttemptMs > 0L && (now - monitorsLastAttemptMs) < MONITORS_REFRESH_COOLDOWN_MS) {
+        val cooldownMs = if (monitorsLastAttemptSucceeded) MONITORS_REFRESH_COOLDOWN_MS else MONITORS_FAILURE_RETRY_MS
+        if (!forceRefresh && monitorsLastAttemptMs > 0L && (now - monitorsLastAttemptMs) < cooldownMs) {
             return
         }
         if (!forceRefresh && monitorsJob?.isActive == true) {
             return
         }
-        monitorsLastAttemptMs = now
         monitorsJob?.cancel()
         monitorsJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -937,6 +900,10 @@ class AiDashboardViewModel(
                     }.orEmpty()
                     if (fallback.isNotEmpty()) monitorsMap[0] = fallback
                 }
+                // Luôn ghi nhận thời điểm thử (kể cả khi rỗng/lỗi) để không dò lại mọi AI Box ngắn hạn ở mỗi lần tải;
+                // lần thất bại dùng cooldown ngắn hơn để nhanh chóng thử lại.
+                monitorsLastAttemptMs = System.currentTimeMillis()
+                monitorsLastAttemptSucceeded = monitorsMap.isNotEmpty()
                 if (monitorsMap.isNotEmpty()) {
                     cachedMonitorsByService = monitorsMap
                     // Cập nhật lại thẻ "Camera đang chạy" cho bài AI đang hiển thị mà không cần tải lại biểu đồ
@@ -1150,23 +1117,23 @@ class AiDashboardViewModel(
 
         val statsDeferred = queryEventTypes.map { et ->
             async {
-                safeApiCall {
+                trackedApiList(seq) {
                     dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, et, null, serviceIdParam)
-                }.getOrNull()?.body().orEmpty()
+                }
             }
         }
         val camDeferred = queryEventTypes.map { et ->
             async {
-                safeApiCall {
+                trackedApiList(seq) {
                     dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, et, null, serviceIdParam)
-                }.getOrNull()?.body().orEmpty()
+                }
             }
         }
         val overviewDeferred = queryEventTypes.map { et ->
             async {
-                et to safeApiCall {
+                et to trackedApiList(seq) {
                     dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, et, null)
-                }.getOrNull()?.body().orEmpty()
+                }
             }
         }
 
@@ -1298,34 +1265,32 @@ class AiDashboardViewModel(
         val isCameraRestricted = UserPermissionManager.isCustomCameraPermission()
 
         val knownStatsJob = async {
-            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "logic-face", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "logic-face", null, serviceIdParam) }
         }
         val strangerStatsJob = if (includeStranger) async {
-            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-face-unknown-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-face-unknown-camera", null, serviceIdParam) }
         } else null
         val knownCamJob = async {
-            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "logic-face", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "logic-face", null, serviceIdParam) }
         }
         val strangerCamJob = if (includeStranger) async {
-            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-face-unknown-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-face-unknown-camera", null, serviceIdParam) }
         } else null
         val knownOverviewJob = async {
-            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "logic-face", null) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "logic-face", null) }
         }
         val strangerOverviewJob = if (includeStranger) async {
-            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-face-unknown-camera", null) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-face-unknown-camera", null) }
         } else null
         val groupCountJob = async {
-            safeApiCall { dashboardRepository.getEventProfileGroupCount("logic-face", true, fromMs, toMs, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getEventProfileGroupCount("logic-face", true, fromMs, toMs, serviceIdParam) }
         }
         val profileGroupsJob = if (forceRefreshMeta || (!profileGroupsAttempted && cachedProfileGroups.isEmpty())) {
-            profileGroupsAttempted = true
             async {
-                safeApiCall { dashboardRepository.getProfileGroupList() }.getOrNull()?.body().orEmpty()
+                safeApiCall { dashboardRepository.getProfileGroupList() }.getOrNull()?.body()
             }
         } else null
         val profilesJob = if (forceRefreshMeta || (!profilesAttempted && cachedProfiles.isEmpty())) {
-            profilesAttempted = true
             async {
                 dashboardRepository.getProfileListAll()
             }
@@ -1430,6 +1395,7 @@ class AiDashboardViewModel(
         launch {
             val groupCounts = groupCountJob.await()
             profileGroupsJob?.await()?.let { list ->
+                profileGroupsAttempted = true
                 if (list.isNotEmpty()) {
                     cachedProfileGroups = list
                     dashboardRepository.cacheProfilesInMemory(groups = list)
@@ -1437,6 +1403,7 @@ class AiDashboardViewModel(
             }
             profilesJob?.await()?.let { list ->
                 if (list.isNotEmpty()) {
+                    profilesAttempted = true
                     cachedProfiles = list
                     dashboardRepository.cacheProfilesInMemory(profiles = list)
                 }
@@ -1503,21 +1470,21 @@ class AiDashboardViewModel(
         // Dùng `vms-event/summary-by-time` (~30ms) thay vì `vehical/summary-by-time` (có thể chậm >11s trên server),
         // chỉ fallback sang `vehical/summary-by-time` ở nền nếu API nhanh trả về rỗng nhưng thực tế vẫn có xe.
         val vmsTrendJob = async {
-            safeApiCall {
+            trackedApiList(seq) {
                 dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-license-plate", null, serviceIdParam)
-            }.getOrNull()?.body().orEmpty()
+            }
         }
         val quickCountJob = async {
-            safeApiCall { dashboardRepository.getVehicleCountByLabel(fromMs, toMs, serviceIdParam, "sensor-license-plate") }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVehicleCountByLabel(fromMs, toMs, serviceIdParam, "sensor-license-plate") }
         }
         val prefixJob = async {
-            safeApiCall { dashboardRepository.getVehicleCountByPrefix(fromMs, toMs, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVehicleCountByPrefix(fromMs, toMs, serviceIdParam) }
         }
         val camJob = async {
-            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-license-plate", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-license-plate", null, serviceIdParam) }
         }
         val overviewJob = async {
-            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-license-plate", null) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-license-plate", null) }
         }
 
         val totalVehiclesDeferred = async {
@@ -1734,22 +1701,22 @@ class AiDashboardViewModel(
         val isCameraRestricted = UserPermissionManager.isCustomCameraPermission()
 
         val inStatsJob = async {
-            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-person-in", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-person-in", null, serviceIdParam) }
         }
         val outStatsJob = async {
-            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-person-out", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-person-out", null, serviceIdParam) }
         }
         val inCamJob = async {
-            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-person-in", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-person-in", null, serviceIdParam) }
         }
         val outCamJob = async {
-            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-person-out", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-person-out", null, serviceIdParam) }
         }
         val inOverviewJob = async {
-            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-person-in", null) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-person-in", null) }
         }
         val outOverviewJob = async {
-            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-person-out", null) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-person-out", null) }
         }
 
         val trendsDeferred = async {
@@ -1865,16 +1832,16 @@ class AiDashboardViewModel(
         val isCameraRestricted = UserPermissionManager.isCustomCameraPermission()
 
         val statsJob = async {
-            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-uniform-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-uniform-camera", null, serviceIdParam) }
         }
         val camJob = async {
-            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-uniform-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-uniform-camera", null, serviceIdParam) }
         }
         val overviewJob = async {
-            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-uniform-camera", null) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-uniform-camera", null) }
         }
         val labelCountJob = async {
-            safeApiCall { dashboardRepository.getUniformCountByLabel(fromMs, toMs, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getUniformCountByLabel(fromMs, toMs, serviceIdParam) }
         }
 
         val trendValuesDeferred = async {
@@ -2025,24 +1992,24 @@ class AiDashboardViewModel(
         val isCameraRestricted = UserPermissionManager.isCustomCameraPermission()
 
         val statsJob = async {
-            safeApiCall {
+            trackedApiList(seq) {
                 dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-vehicle-camera", null, serviceIdParam)
-            }.getOrNull()?.body().orEmpty()
+            }
         }
         val camJob = async {
-            safeApiCall {
+            trackedApiList(seq) {
                 dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-vehicle-camera", null, serviceIdParam)
-            }.getOrNull()?.body().orEmpty()
+            }
         }
         val overviewJob = async {
-            safeApiCall {
+            trackedApiList(seq) {
                 dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-vehicle-camera", null)
-            }.getOrNull()?.body().orEmpty()
+            }
         }
         val quickCountJob = async {
-            safeApiCall {
+            trackedApiList(seq) {
                 dashboardRepository.getVehicleCountByLabel(fromMs, toMs, serviceIdParam, "sensor-vehicle-camera")
-            }.getOrNull()?.body().orEmpty()
+            }
         }
 
         val trendValuesDeferred = async {
@@ -2202,22 +2169,22 @@ class AiDashboardViewModel(
         val isCameraRestricted = UserPermissionManager.isCustomCameraPermission()
 
         val fireStatsJob = async {
-            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-fire-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-fire-camera", null, serviceIdParam) }
         }
         val smokeStatsJob = async {
-            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-smoke-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-smoke-camera", null, serviceIdParam) }
         }
         val fireCamJob = async {
-            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-fire-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-fire-camera", null, serviceIdParam) }
         }
         val smokeCamJob = async {
-            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-smoke-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-smoke-camera", null, serviceIdParam) }
         }
         val fireOverviewJob = async {
-            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-fire-camera", null) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-fire-camera", null) }
         }
         val smokeOverviewJob = async {
-            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-smoke-camera", null) }.getOrNull()?.body().orEmpty()
+            trackedApiList(seq) { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-smoke-camera", null) }
         }
 
         // Nhánh 1: Biểu đồ xu hướng theo thời gian (gộp lửa + khói)
@@ -2356,12 +2323,12 @@ class AiDashboardViewModel(
         private const val MAX_CACHE_ENTRIES = 24
         private const val MONITOR_PROBE_TIMEOUT_MS = 2_500L
         private const val MONITORS_REFRESH_COOLDOWN_MS = 180_000L
+        private const val MONITORS_FAILURE_RETRY_MS = 30_000L
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val application = (this[APPLICATION_KEY] as TenliApp)
                 AiDashboardViewModel(
-                    application = application,
                     dashboardRepository = application.container.dashboardRepository
                 )
             }

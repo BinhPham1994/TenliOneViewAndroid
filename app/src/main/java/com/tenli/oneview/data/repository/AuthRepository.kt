@@ -7,12 +7,14 @@ import androidx.work.WorkManager
 import com.tenli.oneview.data.local.EventCacheManager
 import com.tenli.oneview.data.local.GlobalData
 import com.tenli.oneview.data.local.HomeCacheManager
+import com.tenli.oneview.data.local.LocalSecretCipher
 import com.tenli.oneview.data.local.MonitorCacheManager
 import com.tenli.oneview.data.local.UserPermissionManager
 import com.tenli.oneview.data.local.UserSession
 import com.tenli.oneview.data.network.ApiProvider
 import com.tenli.oneview.data.network.api.BsApi
 import com.tenli.oneview.data.network.api.VmsApi
+import com.tenli.oneview.data.network.retrofit.HostResolver
 import com.tenli.oneview.firebase.FcmTokenManager
 import com.tenli.oneview.model.network.ChangePasswordModel
 import com.tenli.oneview.model.network.LogInModel
@@ -20,6 +22,7 @@ import com.tenli.oneview.model.network.LoginResponseData
 import com.tenli.oneview.model.network.UserCredential
 import com.tenli.oneview.model.network.UserData
 import com.tenli.oneview.model.network.UserNotificationSettingsModel
+import com.tenli.oneview.ui.features.home.TimeFilter
 import com.tenli.oneview.ui.utils.AiTypeHelper
 import com.tenli.oneview.ui.utils.AppKeys
 import com.tenli.oneview.ui.utils.PermissionUtils
@@ -137,54 +140,72 @@ class AuthRepository(
             EventCacheManager.clearCache(appContext)
             MonitorCacheManager.clearCache(appContext)
         }
-        synchronized(UserSession) {
-            UserSession.setSession(
-                userData = loginData.target,
-                accessToken = loginData.credential.accessToken,
-                refreshToken = loginData.credential.refreshToken,
-                domain = formattedDomain,
-                savedUsername = username,
-                savedPassword = password
-            )
-        }
-        PermissionUtils.resetCallPermissionRequirement()
-        UserPermissionManager.syncFromUserSession()
-        withContext(Dispatchers.IO) {
-            val userDataJson = GlobalData.gson.toJson(loginData.target)
-            GlobalData.preferences.edit {
-                putString(AppKeys.USER_DATA_KEY, userDataJson)
-                putString(AppKeys.ACCESS_TOKEN_KEY, loginData.credential.accessToken)
-                putString(AppKeys.REFRESH_TOKEN_KEY, loginData.credential.refreshToken)
-                putString(PREF_DOMAIN_KEY, formattedDomain)
-                putBoolean(AppKeys.DOMAIN_FROM_QR_KEY, isDomainFromQr)
-                putBoolean(AppKeys.TERMS_ACCEPTED_KEY, true)
-                putString(AppKeys.USERNAME_KEY, username)
-                putString(AppKeys.PASSWORD_KEY, password)
-                remove(PREF_PUSH_NOTIFICATIONS_ENABLED)
-                remove(AiTypeHelper.PREF_USER_NOTIFICATION_SETTINGS_JSON)
-                remove(PREF_EXPANDED_NODES)
-                remove(PREF_MONITOR_GRID_SIZE)
-                remove(PREF_MONITOR_GRID_CAMERA_IDS)
-                remove(PREF_MONITOR_CAMERA_ID)
+        // Thực hiện thiết lập phiên nguyên tử (RAM + SharedPreferences) dưới NonCancellable
+        // để nếu coroutine bị hủy đúng lúc login vừa xong cũng không tạo phiên nửa vời.
+        withContext(kotlinx.coroutines.NonCancellable) {
+            synchronized(UserSession) {
+                UserSession.setSession(
+                    userData = loginData.target,
+                    accessToken = loginData.credential.accessToken,
+                    refreshToken = loginData.credential.refreshToken,
+                    domain = formattedDomain,
+                    savedUsername = username,
+                    savedPassword = password
+                )
+            }
+            PermissionUtils.resetCallPermissionRequirement()
+            UserPermissionManager.syncFromUserSession()
+            withContext(Dispatchers.IO) {
+                val userDataJson = GlobalData.gson.toJson(loginData.target)
+                GlobalData.preferences.edit {
+                    putString(AppKeys.USER_DATA_KEY, userDataJson)
+                    putString(AppKeys.ACCESS_TOKEN_KEY, LocalSecretCipher.encrypt(loginData.credential.accessToken))
+                    putString(AppKeys.REFRESH_TOKEN_KEY, LocalSecretCipher.encrypt(loginData.credential.refreshToken))
+                    putString(PREF_DOMAIN_KEY, formattedDomain)
+                    putBoolean(AppKeys.DOMAIN_FROM_QR_KEY, isDomainFromQr)
+                    putBoolean(AppKeys.TERMS_ACCEPTED_KEY, true)
+                    putString(AppKeys.USERNAME_KEY, username)
+                    putString(AppKeys.PASSWORD_KEY, LocalSecretCipher.encrypt(password))
+                    remove(PREF_PUSH_NOTIFICATIONS_ENABLED)
+                    remove(AiTypeHelper.PREF_USER_NOTIFICATION_SETTINGS_JSON)
+                    remove(PREF_EXPANDED_NODES)
+                    remove(PREF_MONITOR_GRID_SIZE)
+                    remove(PREF_MONITOR_GRID_CAMERA_IDS)
+                    remove(PREF_MONITOR_CAMERA_ID)
+                    remove(DashboardRepository.PREF_DASHBOARD_SELECTED_MODULE_KEY)
+                }
             }
         }
     }
 
     data class SessionSnapshot(
         val domain: String,
-        val accessToken: String
+        val accessToken: String,
+        val registeredFcmToken: String? = null,
+        internal val cleanupDeferred: CompletableDeferred<Unit>? = null,
+        internal val previousCleanup: Job? = null
     )
 
     /**
-     * Bước 1 (đồng bộ, < 0.2ms): chụp lại token/domain cũ để huỷ FCM dưới nền, xoá ngay [UserSession] và RAM caches,
-     * huỷ worker keep-alive, đóng thông báo hệ thống và gỡ các khoá phiên trong [SharedPreferences] để điều hướng về Login tức thì.
+     * Bước 1 (đồng bộ, < 0.2ms): chụp lại token/domain cũ để huỷ FCM dưới nền, đăng ký sẵn barrier
+     * `pendingLogoutCleanupJob` (chống race nếu đăng nhập tài khoản mới ngay sau khi bấm đăng xuất),
+     * xoá ngay [UserSession] và RAM caches, đóng thông báo hệ thống và gỡ các khoá phiên trong [SharedPreferences].
      */
     fun clearSessionMemoryAndPrefs(): SessionSnapshot {
         val appContext = context.applicationContext
+        val prefs = GlobalData.preferences
+        val registeredFcm = prefs.getString("fcm_registered_token", null)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("fcm_latest_device_token", null)?.takeIf { it.isNotBlank() }
+        val cleanupDone = CompletableDeferred<Unit>()
+        val previousCleanup = pendingLogoutCleanupJob.getAndSet(cleanupDone)
+
         val snapshot = synchronized(UserSession) {
             val snap = SessionSnapshot(
                 domain = UserSession.domain,
-                accessToken = UserSession.accessToken
+                accessToken = UserSession.accessToken,
+                registeredFcmToken = registeredFcm,
+                cleanupDeferred = cleanupDone,
+                previousCleanup = previousCleanup
             )
             // Xoá ngay UserSession trên RAM trước khi await bất kỳ I/O hay mạng nào để mọi interceptor,
             // TokenAuthenticator, WebSocket và tác vụ ghi cache đang chạy dừng dùng token cũ ngay lập tức.
@@ -194,10 +215,10 @@ class AuthRepository(
         HomeCacheManager.clearInMemorySync()
         EventCacheManager.clearInMemorySync()
         MonitorCacheManager.clearInMemorySync()
+        TimeFilter.resetToToday()
         PermissionUtils.resetCallPermissionRequirement()
         runCatching { NotificationManagerCompat.from(appContext).cancelAll() }
 
-        val prefs = GlobalData.preferences
         val rawDomainKey = snapshot.domain.trim().lowercase()
 
         // Giữ lại PREF_DOMAIN_KEY & DOMAIN_FROM_QR_KEY khi đăng xuất để mở thẳng form đăng nhập
@@ -221,6 +242,7 @@ class AuthRepository(
             remove(PREF_MONITOR_GRID_SIZE)
             remove(PREF_MONITOR_GRID_CAMERA_IDS)
             remove(PREF_MONITOR_CAMERA_ID)
+            remove(DashboardRepository.PREF_DASHBOARD_SELECTED_MODULE_KEY)
         }
         return snapshot
     }
@@ -231,10 +253,12 @@ class AuthRepository(
      */
     suspend fun clearSessionCachesAndPushToken(snapshot: SessionSnapshot) {
         val appContext = context.applicationContext
-        val cleanupDone = CompletableDeferred<Unit>()
-        val previousCleanup = pendingLogoutCleanupJob.getAndSet(cleanupDone)
-        previousCleanup?.join()
+        val cleanupDone = snapshot.cleanupDeferred ?: CompletableDeferred<Unit>().also {
+            val prev = pendingLogoutCleanupJob.getAndSet(it)
+            prev?.join()
+        }
         try {
+            snapshot.previousCleanup?.join()
             withContext(NonCancellable + Dispatchers.IO) {
                 if (UserSession.accessToken.isEmpty()) {
                     runCatching { WorkManager.getInstance(appContext).cancelUniqueWork(KEEP_ALIVE_WORK_NAME) }
@@ -246,7 +270,8 @@ class AuthRepository(
                 FcmTokenManager.unregisterDevicePushToken(
                     deleteLocalToken = true,
                     explicitDomain = snapshot.domain,
-                    explicitAccessToken = snapshot.accessToken
+                    explicitAccessToken = snapshot.accessToken,
+                    explicitTargetFcmToken = snapshot.registeredFcmToken
                 )
             }
         } finally {
@@ -297,6 +322,8 @@ class AuthRepository(
         return when {
             explicitHttp -> listOf("http://$hostPart", "https://$hostPart")
             explicitHttps -> listOf("https://$hostPart")
+            // Luôn ưu tiên HTTPS; chỉ thử HTTP khi HTTPS không kết nối được. Giữ fallback cho cả host public vì
+            // UI luôn bỏ scheme người dùng nhập và vẫn có triển khai IP public chỉ chạy HTTP (cleartext được cho phép).
             else -> listOf("https://$hostPart", "http://$hostPart")
         }
     }

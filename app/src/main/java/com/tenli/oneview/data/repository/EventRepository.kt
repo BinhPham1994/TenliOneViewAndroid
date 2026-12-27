@@ -55,27 +55,72 @@ class EventRepository(
         filter: TimeFilter,
         serviceId: Int?,
         aiType: String?,
-        cameraUuid: String? = null
+        cameraUuid: String? = null,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
     ): CachedEventData? =
-        EventCacheManager.getEventDataInMemory(filter, serviceId, aiType, cameraUuid)
+        EventCacheManager.getEventDataInMemory(
+            filter = filter,
+            serviceId = serviceId,
+            aiType = aiType,
+            cameraUuid = cameraUuid,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
 
     suspend fun getEventData(
         filter: TimeFilter,
         serviceId: Int?,
         aiType: String?,
-        cameraUuid: String? = null
+        cameraUuid: String? = null,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
     ): CachedEventData? =
-        EventCacheManager.getEventData(appContext, filter, serviceId, aiType, cameraUuid)
+        EventCacheManager.getEventData(
+            context = appContext,
+            filter = filter,
+            serviceId = serviceId,
+            aiType = aiType,
+            cameraUuid = cameraUuid,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
 
     suspend fun saveEventData(
         filter: TimeFilter,
         serviceId: Int?,
         aiType: String?,
         data: CachedEventData,
-        cameraUuid: String? = null
+        cameraUuid: String? = null,
+        customDateStartMs: Long = TimeFilter.customDateStartMs,
+        customDateEndMs: Long = TimeFilter.customDateEndMs,
+        customRangeFromMs: Long = TimeFilter.customRangeFromMs,
+        customRangeToMs: Long = TimeFilter.customRangeToMs
     ) {
-        EventCacheManager.saveEventData(appContext, filter, serviceId, aiType, data, cameraUuid)
+        EventCacheManager.saveEventData(
+            context = appContext,
+            filter = filter,
+            serviceId = serviceId,
+            aiType = aiType,
+            data = data,
+            cameraUuid = cameraUuid,
+            customDateStartMs = customDateStartMs,
+            customDateEndMs = customDateEndMs,
+            customRangeFromMs = customRangeFromMs,
+            customRangeToMs = customRangeToMs
+        )
     }
+
+    fun isEventReportedFalse(eventId: Int): Boolean =
+        EventCacheManager.isEventReportedFalse(eventId)
 
     fun hasFreshSessionMetadata(maxAgeMs: Long = 30_000L): Boolean =
         EventCacheManager.hasFreshSessionMetadata(maxAgeMs)

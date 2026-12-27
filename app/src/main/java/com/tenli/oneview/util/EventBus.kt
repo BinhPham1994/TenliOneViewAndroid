@@ -3,6 +3,7 @@ package com.tenli.oneview.util
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 object EventBus {
@@ -42,6 +43,8 @@ object EventBus {
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val callDismissed = _callDismissed.asSharedFlow()
+    private val recentlyDismissedCalls = ConcurrentHashMap<Int, Long>()
+    private const val CALL_DISMISS_TTL_MS = 15_000L
 
     suspend fun emitEventReportedFalse(eventId: Int) {
         _eventReportedFalse.emit(eventId)
@@ -67,6 +70,17 @@ object EventBus {
     }
 
     fun emitCallDismissed(notificationId: Int) {
+        val now = System.currentTimeMillis()
+        recentlyDismissedCalls.entries.removeIf { now - it.value > CALL_DISMISS_TTL_MS }
+        recentlyDismissedCalls[notificationId] = now
         _callDismissed.tryEmit(notificationId)
+    }
+
+    fun wasCallRecentlyDismissed(eventId: String, notificationId: Int): Boolean {
+        val now = System.currentTimeMillis()
+        recentlyDismissedCalls.entries.removeIf { now - it.value > CALL_DISMISS_TTL_MS }
+        if (notificationId != 0 && recentlyDismissedCalls.containsKey(notificationId)) return true
+        if (eventId.isNotEmpty() && recentlyDismissedCalls.containsKey(eventId.hashCode())) return true
+        return false
     }
 }

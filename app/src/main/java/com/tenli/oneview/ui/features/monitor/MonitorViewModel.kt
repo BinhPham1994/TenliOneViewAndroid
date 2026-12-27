@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -74,178 +75,6 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-
-sealed class CameraTreeNode {
-    abstract val key: String
-    data class VMSNode(val vms: VMSServiceModel, val children: MutableList<CameraTreeNode>, override val key: String) : CameraTreeNode()
-    data class GroupNode(val group: CameraGroupModel, val children: MutableList<CameraTreeNode>, override val key: String) : CameraTreeNode()
-    data class CameraLeaf(val camera: CameraModel, override val key: String) : CameraTreeNode()
-}
-
-@Immutable
-data class GroupSheetRow(
-    val key: String,
-    val title: String,
-    val depth: Int,
-    val hasSubGroups: Boolean,
-    val isExpanded: Boolean,
-    val count: Int,
-    val isVmsNode: Boolean = false
-)
-
-@Immutable
-data class CameraCardItem(
-    val key: String,
-    val camera: CameraModel
-)
-
-@Immutable
-data class SelectedCamera(
-    val camera: CameraModel,
-    val streamUrl: String,
-    val retryCount: Int = 0,
-    val fallbackImageUrl: String = "",
-    val channel: Int = 1,
-    val hasFallbackTried: Boolean = false,
-    val snapshotRetried: Boolean = false
-)
-
-@Immutable
-data class PlaybackDayGroup(
-    val dateKey: String, // "yyyy-MM-dd"
-    val videos: List<VideoModel>,
-    val hasMore: Boolean = false,
-    val isLoadingMore: Boolean = false,
-    val labelVi: String = "",
-    val labelEn: String = ""
-)
-
-/** Một đoạn video ghi hình đã tính sẵn mốc bắt đầu / kết thúc (ms) phục vụ tra cứu nhị phân trên Timeline. */
-@Immutable
-data class PlaybackClipInterval(
-    val video: VideoModel,
-    val startMs: Long,
-    val endMs: Long,
-    val channel: String = PlaybackTimelineEngine.CHANNEL_MAIN
-) {
-    val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1000L)
-}
-
-/** Một dải ghi hình liên tục trên trục thời gian 24h (gộp các clip liền kề để vẽ Canvas 120Hz). */
-@Immutable
-data class PlaybackTimelineSegment(
-    val startMs: Long,
-    val endMs: Long
-)
-
-/** Một khung giờ (0..23) có bản ghi trong ngày để nhảy nhanh trên giao diện Timeline. */
-@Immutable
-data class PlaybackHourBucket(
-    val hour: Int,
-    val startMs: Long,
-    val clipCount: Int,
-    val firstClip: PlaybackClipInterval,
-    val latestClip: PlaybackClipInterval
-)
-
-enum class CameraQuickFilter {
-    ALL,
-    FAVORITES,
-    OFFLINE
-}
-
-enum class PlaybackRecordingCancelReason {
-    USER,
-    CONTEXT_SWITCH,
-    BACKWARD_SEEK
-}
-
-@Immutable
-data class MonitorUiState(
-    val isLoading: Boolean = false,
-    val gridSize: Int = 1, // 1 (1x1) or 4 (2x2)
-    val activeSlotIndex: Int = 0,
-    val blinkStates: List<Boolean> = List(MonitorViewModel.SLOT_COUNT) { false },
-    val searchQuery: String = "",
-    val quickFilter: CameraQuickFilter = CameraQuickFilter.ALL,
-    val favoriteCameraIds: Set<Int> = emptySet(),
-    val offlineCameraIds: Set<Int> = emptySet(),
-    val favoriteCamerasCount: Int = 0,
-    val offlineCamerasCount: Int = 0,
-    val selectedCameras: List<SelectedCamera?> = List(MonitorViewModel.SLOT_COUNT) { null },
-    val expandedNodes: Set<String> = emptySet(),
-    val selectedFilterNodeKey: String = MonitorViewModel.FILTER_ALL,
-    val showGroupFilterSheet: Boolean = false,
-    val currentCameraPage: Int = 1,
-    val cameraSnapshots: Map<Int, String?> = emptyMap(),
-    val error: String? = null,
-
-    // ---- Dữ liệu suy ra từ cây camera – tính sẵn trong ViewModel, UI chỉ việc đọc ----
-    val hasAvailableCameras: Boolean = false,
-    val totalAllCamerasCount: Int = 0,
-    val totalFilteredCamerasCount: Int = 0,
-    val groupTreeRows: List<GroupSheetRow> = emptyList(),
-    val pagedCameraItems: List<CameraCardItem> = emptyList(),
-    val totalCameraPages: Int = 1,
-    val selectedFilterGroupName: String = "",
-    val selectedFilterVmsName: String = "",
-
-    // ---- Màn hình chi tiết Camera: 3 tính năng (Trực tiếp / Xem lại VMS / Sự kiện) ----
-    val cameraDetailTab: CameraDetailTab = CameraDetailTab.LIVE,
-    /** Chế độ trình phát 16:9 cố định ở đầu màn hình ([CameraDetailTab.LIVE] hoặc [CameraDetailTab.PLAYBACK]) */
-    val cameraStageMode: CameraDetailTab = CameraDetailTab.LIVE,
-
-    // Xem lại (chỉ lấy danh sách file ghi hình từ VMS API, không gọi NVR)
-    val defaultPlaybackChannel: String = "main", // "main" | "sub"
-    val playbackChannel: String = "main", // "main" | "sub"
-    val playbackTimeFilter: TimeFilter = TimeFilter.TODAY,
-    val playbackCustomStartMs: Long = TimeFilter.customDateStartMs,
-    val playbackCustomEndMs: Long = TimeFilter.customDateEndMs,
-    val playbackCustomRangeFromMs: Long = TimeFilter.customRangeFromMs,
-    val playbackCustomRangeToMs: Long = TimeFilter.customRangeToMs,
-    val playbackDayGroups: List<PlaybackDayGroup> = emptyList(),
-    val isLoadingPlaybacks: Boolean = false,
-    val isLoadingMorePlaybackDays: Boolean = false,
-    val hasMorePlaybackDays: Boolean = false,
-    val selectedPlaybackVideo: VideoModel? = null,
-    val isPlaybackPlaying: Boolean = false,
-
-    // Timeline Xem lại 24h theo ngày đang chọn
-    val playbackSelectedDateMs: Long = 0L,
-    val playbackTimelineClips: List<PlaybackClipInterval> = emptyList(),
-    val playbackTimelineSegments: List<PlaybackTimelineSegment> = emptyList(),
-    val playbackHourBuckets: List<PlaybackHourBucket> = emptyList(),
-    val playbackDayHasOlderClips: Boolean = false,
-    val isLoadingOlderClipsInDay: Boolean = false,
-    val playbackInitialSeekMs: Long = 0L,
-    val playbackSeekRequest: Pair<Long, Long>? = null,
-    val playbackSpeed: Float = 1f,
-    val isPlaybackMuted: Boolean = false,
-
-    // Ghi hình cắt đoạn trực tiếp khi đang xem lại (đồng bộ PlaybackPage.vue)
-    val isPlaybackRecording: Boolean = false,
-    val isExportingPlaybackRecording: Boolean = false,
-    val playbackRecordingStartMs: Long = 0L,
-
-    // Sự kiện theo UUID của camera đang chọn
-    val cameraEvents: List<EventData> = emptyList(),
-    val isLoadingCameraEvents: Boolean = false,
-    val isRefreshingCameraEvents: Boolean = false,
-    val isPaginatingCameraEvents: Boolean = false,
-    val hasMoreCameraEvents: Boolean = false,
-    val cameraEventTimeFilter: TimeFilter = TimeFilter.TODAY,
-    val cameraEventCustomStartMs: Long = TimeFilter.customDateStartMs,
-    val cameraEventCustomEndMs: Long = TimeFilter.customDateEndMs,
-    val cameraEventCustomRangeFromMs: Long = TimeFilter.customRangeFromMs,
-    val cameraEventCustomRangeToMs: Long = TimeFilter.customRangeToMs,
-    val cameraEventAiType: String? = null
-) {
-    val hasActivePlaybackFilter: Boolean
-        get() = playbackTimeFilter != TimeFilter.TODAY
-
-    val hasActiveCameraEventFilter: Boolean
-        get() = cameraEventTimeFilter != TimeFilter.TODAY || cameraEventAiType != null
-}
 
 /**
  * Chỉ mục tính sẵn từ cây camera. Dựng 1 lần trên [Dispatchers.Default] mỗi khi cây thay đổi,
@@ -496,20 +325,15 @@ class MonitorViewModel(
 
     private var loadDataJob: Job? = null
     private val streamJobs = arrayOfNulls<Job>(SLOT_COUNT)
-    private val blinkJobs = arrayOfNulls<Job>(SLOT_COUNT)
     private val slotSnapshotJobs = arrayOfNulls<Job>(SLOT_COUNT)
     private var snapshotLookupJob: Job? = null
     private var playbackPrewarmJob: Job? = null
     private var playbackFetchJob: Job? = null
-    private var playbackLoadMoreDaysJob: Job? = null
     private var playbackOlderInDayJob: Job? = null
-    private var playbackThumbPrefetchJob: Job? = null
     private var playbackRecordExportJob: Job? = null
     @Volatile private var playbackRecordingCameraId: Int? = null
     @Volatile private var playbackRecordingDateMs: Long = 0L
     @Volatile private var playbackRecordAutoStopInFlight: Boolean = false
-    private val playbackDayJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
-    private val playbackSessionCache = LruCache<String, PlaybackSessionCacheEntry>(PLAYBACK_SESSION_CACHE_MAX_SIZE)
     private val playbackTimelineDayCache = LruCache<String, PlaybackTimelineDayState>(PLAYBACK_SESSION_CACHE_MAX_SIZE)
     private val playbackSeekToken = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var pendingOlderSeekTargetMs: Long? = null
@@ -523,20 +347,6 @@ class MonitorViewModel(
     @Volatile private var effectiveCameraUnfilteredTypes: List<String> = emptyList()
     @Volatile private var playbackLoadedForCameraId: Int? = null
     @Volatile private var eventsLoadedForCameraId: Int? = null
-    @Volatile private var playbackCurrentSearchDayMs: Long? = null
-    @Volatile private var playbackMinSearchDayMs: Long? = null
-    @Volatile private var playbackRangeMinMs: Long = 0L
-    @Volatile private var playbackRangeMaxMs: Long = 0L
-
-    private data class PlaybackSessionCacheEntry(
-        val dayGroups: List<PlaybackDayGroup>,
-        val hasMoreDays: Boolean,
-        val nextSearchDayMs: Long?,
-        val minSearchDayMs: Long?,
-        val rangeMinMs: Long,
-        val rangeMaxMs: Long,
-        val updatedAt: Long
-    )
 
     @Volatile private var isMonitorTabActive: Boolean = false
     private val cardSnapshotJobs = java.util.concurrent.ConcurrentHashMap<Int, Job>()
@@ -558,10 +368,8 @@ class MonitorViewModel(
         private const val PREF_CAMERA_ID = "saved_monitor_camera_id"
 
         /** Đồng bộ PlaybackPage.vue (VMS mode) & Timeline 24h: tải tối đa 1500 đoạn (~25 giờ) trong 1 ngày */
-        private const val PLAYBACK_PER_DAY_COUNT = 12
         private const val PLAYBACK_TIMELINE_DAY_COUNT = 1500
         private const val PLAYBACK_SEGMENT_MERGE_GAP_MS = PlaybackTimelineEngine.SEGMENT_MERGE_GAP_MS
-        private const val PLAYBACK_DAYS_BATCH = 8
         private const val PLAYBACK_SESSION_CACHE_MAX_SIZE = 24
         private const val PLAYBACK_SESSION_CACHE_TTL_MS = 5L * 60L * 1000L
         private const val PLAYBACK_TODAY_CACHE_TTL_MS = 60_000L
@@ -579,7 +387,6 @@ class MonitorViewModel(
         /** Đồng bộ LiveVideoView.vue: poll `LiveStream` mỗi 2000ms, tối đa 10 lần trên mobile */
         private const val LIVE_POLL_MAX_ATTEMPTS = 10
         private const val LIVE_POLL_INTERVAL_MS = 2000L
-        private const val BLINK_DURATION_MS = 1000L
         private const val RETRY_MAX_DELAY_MS = 8000L
         private const val NO_IMAGE = "NO_IMAGE"
         private const val SNAPSHOT_CARD_WIDTH_PX = 420
@@ -792,6 +599,15 @@ class MonitorViewModel(
                         pendingCameraStatusRecompute = true
                     }
                 }
+        }
+
+        viewModelScope.launch {
+            monitorRepository.favoriteCameraIdsFlow.collect { favIds ->
+                _uiState.update { cur ->
+                    if (cur.favoriteCameraIds == favIds) cur
+                    else cur.copy(favoriteCameraIds = favIds).withDerivedData()
+                }
+            }
         }
 
         // Lắng nghe cập nhật snapshot (vd. frame vừa chụp từ luồng live) để đồng bộ ngay lên thẻ camera & ô live
@@ -1103,14 +919,11 @@ class MonitorViewModel(
         for (i in 0 until SLOT_COUNT) {
             cancelStreamJob(i)
             cancelSlotSnapshotJob(i)
-            blinkJobs[i]?.cancel()
-            blinkJobs[i] = null
         }
         cancelAllCardSnapshotFetches()
         cancelCameraDetailSubJobs()
         playbackRecordExportJob?.cancel()
         playbackRecordExportJob = null
-        playbackSessionCache.evictAll()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1161,44 +974,31 @@ class MonitorViewModel(
             if (pendingNetworkRestoreReload) {
                 pendingNetworkRestoreReload = false
                 loadData()
-            }
-        }
-    }
-
-    fun setGridSize(size: Int) {
-        val normalized = if (size == 4) 4 else 1
-        if (_uiState.value.gridSize == normalized) return
-        monitorRepository.saveGridSizePref(normalized)
-
-        if (normalized == 1) {
-            // Các ô 2..4 không còn hiển thị: dừng poll và bỏ link live cũ (link WS dùng 1 lần) để khi quay lại 2x2 lấy link mới
-            for (idx in 1 until SLOT_COUNT) cancelStreamJob(idx)
-        }
-
-        _uiState.update { state ->
-            val newActiveSlot = if (normalized == 1) {
-                0
             } else {
-                (0 until SLOT_COUNT).firstOrNull { state.selectedCameras.getOrNull(it) == null } ?: 0
-            }
-            val cameras = if (normalized == 1) {
-                state.selectedCameras.mapIndexed { idx, cam ->
-                    if (idx == 0 || cam == null) cam
-                    else cam.copy(streamUrl = "", retryCount = 0, hasFallbackTried = false)
-                }
-            } else {
-                state.selectedCameras
-            }
-            state.copy(gridSize = normalized, activeSlotIndex = newActiveSlot, selectedCameras = cameras)
-        }
-
-        if (normalized == 4) {
-            val currentCameras = _uiState.value.selectedCameras
-            for (idx in 1 until SLOT_COUNT) {
-                val selected = currentCameras.getOrNull(idx)
-                if (selected != null && selected.streamUrl.isEmpty()) {
-                    ensureCameraSnapshotUrl(selected.camera, idx, force = false)
-                    startLiveStreamPolling(selected.camera, idx, channel = selected.channel, isFallback = false)
+                // Nếu app vào nền / chuyển tab giữa lúc đang tải Xem lại hoặc Sự kiện camera,
+                // cancelCameraDetailSubJobs() đã huỷ job trước đó -> tự tải lại khi quay về để không hiện màn trống.
+                val cur = _uiState.value
+                val openCam = cur.selectedCameras.getOrNull(0)?.camera
+                if (openCam != null) {
+                    when (cur.cameraDetailTab) {
+                        CameraDetailTab.PLAYBACK -> {
+                            if (UserPermissionManager.canAccessPlayback() &&
+                                playbackLoadedForCameraId != openCam.id &&
+                                playbackFetchJob?.isActive != true
+                            ) {
+                                fetchCameraPlaybacks()
+                            }
+                        }
+                        CameraDetailTab.EVENTS -> {
+                            if (UserPermissionManager.canAccessEvents() &&
+                                eventsLoadedForCameraId != openCam.id &&
+                                cameraEventFetchJob?.isActive != true
+                            ) {
+                                fetchCameraEvents(isUserRefresh = false)
+                            }
+                        }
+                        CameraDetailTab.LIVE -> Unit
+                    }
                 }
             }
         }
@@ -1279,6 +1079,7 @@ class MonitorViewModel(
     fun toggleFavoriteCamera(cameraId: Int) {
         if (cameraId == 0) return
         var added = false
+        var updatedFavs: Set<Int> = emptySet()
         _uiState.update { state ->
             val nextFavs = if (cameraId in state.favoriteCameraIds) {
                 added = false
@@ -1287,11 +1088,11 @@ class MonitorViewModel(
                 added = true
                 state.favoriteCameraIds + cameraId
             }
-            monitorRepository.saveFavoriteCameraIds(nextFavs)
+            updatedFavs = nextFavs
             state.copy(favoriteCameraIds = nextFavs).withDerivedData()
         }
-        val isEnglish = com.tenli.oneview.data.local.GlobalData.preferences
-            .getString("selected_language", "vi") == "en"
+        monitorRepository.saveFavoriteCameraIds(updatedFavs)
+        val isEnglish = isEnglishUi()
         if (added) {
             MobileTopPopupManager.info(
                 if (isEnglish) "Pinned camera to favorites" else "Đã ghim camera yêu thích"
@@ -1302,32 +1103,6 @@ class MonitorViewModel(
             )
         }
         loadVisibleCameraSnapshots()
-    }
-
-    fun handleCellTap(index: Int) {
-        if (index !in 0 until SLOT_COUNT) return
-        if (_uiState.value.gridSize == 4) {
-            _uiState.update { it.copy(activeSlotIndex = index) }
-        }
-    }
-
-    private fun setBlink(index: Int, value: Boolean) {
-        _uiState.update { state ->
-            val updated = state.blinkStates.toMutableList()
-            while (updated.size < SLOT_COUNT) updated.add(false)
-            updated[index] = value
-            state.copy(blinkStates = updated)
-        }
-    }
-
-    fun triggerBlink(index: Int) {
-        if (index !in 0 until SLOT_COUNT) return
-        blinkJobs[index]?.cancel()
-        setBlink(index, true)
-        blinkJobs[index] = viewModelScope.launch {
-            delay(BLINK_DURATION_MS)
-            setBlink(index, false)
-        }
     }
 
     fun openGroupFilterSheet() {
@@ -1353,21 +1128,6 @@ class MonitorViewModel(
             ).withDerivedData()
         }
         loadVisibleCameraSnapshots()
-    }
-
-    fun setCameraPage(page: Int) {
-        _uiState.update { it.copy(currentCameraPage = page).withDerivedData() }
-        loadVisibleCameraSnapshots()
-    }
-
-    fun prevCameraPage() {
-        val cur = _uiState.value.currentCameraPage
-        if (cur > 1) setCameraPage(cur - 1)
-    }
-
-    fun nextCameraPage() {
-        val state = _uiState.value
-        if (state.currentCameraPage < state.totalCameraPages) setCameraPage(state.currentCameraPage + 1)
     }
 
     fun toggleNodeExpansion(nodeId: String) {
@@ -1557,7 +1317,7 @@ class MonitorViewModel(
         if (!force && existingJob?.isActive == true) return
         if (force) existingJob?.cancel()
 
-        val job = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 snapshotFetchSemaphore.acquire()
                 try {
@@ -1665,6 +1425,7 @@ class MonitorViewModel(
             }
         }
         cardSnapshotJobs[camId] = job
+        job.start()
     }
 
     fun onCardSnapshotError(cam: CameraModel) {
@@ -1853,13 +1614,6 @@ class MonitorViewModel(
         val todayStartMs = startOfDayMillis(System.currentTimeMillis())
         val cachedDay = getPlaybackTimelineDayCache(camera.id, todayStartMs)
         val resolvedInitialChan = cachedDay?.clips?.lastOrNull()?.channel ?: PlaybackTimelineEngine.CHANNEL_MAIN
-        val cachedPlayback = getPlaybackSessionCache(camera.id, TimeFilter.TODAY, resolvedInitialChan)
-        if (cachedPlayback != null) {
-            playbackCurrentSearchDayMs = cachedPlayback.nextSearchDayMs
-            playbackMinSearchDayMs = cachedPlayback.minSearchDayMs
-            playbackRangeMinMs = cachedPlayback.rangeMinMs
-            playbackRangeMaxMs = cachedPlayback.rangeMaxMs
-        }
         activePlaybackVideo = null
         activePlaybackPlaying = false
         activePlaybackInitialSeekMs = 0L
@@ -1873,10 +1627,7 @@ class MonitorViewModel(
                 defaultPlaybackChannel = PlaybackTimelineEngine.CHANNEL_MAIN,
                 playbackChannel = resolvedInitialChan,
                 playbackTimeFilter = TimeFilter.TODAY,
-                playbackDayGroups = cachedPlayback?.dayGroups ?: emptyList(),
                 isLoadingPlaybacks = false,
-                isLoadingMorePlaybackDays = false,
-                hasMorePlaybackDays = cachedPlayback?.hasMoreDays ?: false,
                 selectedPlaybackVideo = null,
                 isPlaybackPlaying = false,
                 playbackSelectedDateMs = todayStartMs,
@@ -1895,8 +1646,23 @@ class MonitorViewModel(
                 isPaginatingCameraEvents = false,
                 hasMoreCameraEvents = false,
                 cameraEventTimeFilter = TimeFilter.TODAY,
-                cameraEventAiType = null
+                cameraEventAiType = null,
+                isLiveCameraOriginalRatio = monitorRepository.getCameraFitOriginalRatioInMemory(camera.id) ?: false
             )
+        }
+        if (monitorRepository.getCameraFitOriginalRatioInMemory(camera.id) == null) {
+            viewModelScope.launch {
+                val isOriginal = monitorRepository.getCameraFitOriginalRatio(camera.id)
+                _uiState.update { cur ->
+                    if (cur.selectedCameras.getOrNull(0)?.camera?.id == camera.id &&
+                        cur.isLiveCameraOriginalRatio != isOriginal
+                    ) {
+                        cur.copy(isLiveCameraOriginalRatio = isOriginal)
+                    } else {
+                        cur
+                    }
+                }
+            }
         }
         addCamera(camera, 0, startPolling = true)
         // Pre-warm danh sách playback & sự kiện ngầm sau khi hiệu ứng trượt mở Live hoàn tất (~350ms)
@@ -1932,21 +1698,34 @@ class MonitorViewModel(
         playbackPrewarmJob = null
         playbackFetchJob?.cancel()
         playbackFetchJob = null
-        playbackLoadMoreDaysJob?.cancel()
-        playbackLoadMoreDaysJob = null
         playbackOlderInDayJob?.cancel()
         playbackOlderInDayJob = null
         pendingOlderSeekTargetMs = null
-        playbackThumbPrefetchJob?.cancel()
-        playbackThumbPrefetchJob = null
-        for (job in playbackDayJobs.values) job.cancel()
-        playbackDayJobs.clear()
         cameraEventPrewarmJob?.cancel()
         cameraEventPrewarmJob = null
         cameraEventFetchJob?.cancel()
         cameraEventFetchJob = null
         cameraEventPaginateJob?.cancel()
         cameraEventPaginateJob = null
+        // Reset các cờ đang tải để tránh treo spinner/chặn tải tiếp khi chuyển tab hoặc ẩn app giữa chừng
+        _uiState.update { state ->
+            if (!state.isLoadingPlaybacks &&
+                !state.isLoadingOlderClipsInDay &&
+                !state.isLoadingCameraEvents &&
+                !state.isRefreshingCameraEvents &&
+                !state.isPaginatingCameraEvents
+            ) {
+                state
+            } else {
+                state.copy(
+                    isLoadingPlaybacks = false,
+                    isLoadingOlderClipsInDay = false,
+                    isLoadingCameraEvents = false,
+                    isRefreshingCameraEvents = false,
+                    isPaginatingCameraEvents = false
+                )
+            }
+        }
     }
 
     /**
@@ -1986,10 +1765,10 @@ class MonitorViewModel(
         var resolvedVideo: VideoModel? = null
         var resolvedPlaying = false
         var resolvedCursorMs = livePlaybackCursorMs
+        var resetSeekToZero = false
         _uiState.update { state ->
             val latestTimelineClip = state.playbackTimelineClips.lastOrNull()
             val firstAvailableVideo = latestTimelineClip?.video
-                ?: state.playbackDayGroups.firstOrNull { it.videos.isNotEmpty() }?.videos?.firstOrNull()
             val nextVideo = if (nextStageMode == CameraDetailTab.PLAYBACK) {
                 state.selectedPlaybackVideo ?: firstAvailableVideo
             } else {
@@ -2000,9 +1779,11 @@ class MonitorViewModel(
                 prevStageMode == CameraDetailTab.PLAYBACK && state.selectedPlaybackVideo != null -> state.isPlaybackPlaying
                 else -> true
             }
+            val isFreshPlaybackSelection = nextStageMode == CameraDetailTab.PLAYBACK && state.selectedPlaybackVideo == null
+            resetSeekToZero = nextStageMode != CameraDetailTab.PLAYBACK || isFreshPlaybackSelection
             resolvedVideo = nextVideo
             resolvedPlaying = nextPlaying
-            if (nextStageMode == CameraDetailTab.PLAYBACK && state.selectedPlaybackVideo == null && latestTimelineClip != null) {
+            if (isFreshPlaybackSelection && latestTimelineClip != null) {
                 resolvedCursorMs = latestTimelineClip.startMs
             }
             state.copy(
@@ -2010,11 +1791,16 @@ class MonitorViewModel(
                 cameraStageMode = nextStageMode,
                 playbackChannel = nextVideo?.let(PlaybackTimelineEngine::inferClipChannel) ?: state.playbackChannel,
                 selectedPlaybackVideo = nextVideo,
-                isPlaybackPlaying = nextPlaying
+                isPlaybackPlaying = nextPlaying,
+                playbackInitialSeekMs = if (resetSeekToZero) 0L else state.playbackInitialSeekMs,
+                playbackSeekRequest = if (resetSeekToZero) null else state.playbackSeekRequest
             )
         }
         activePlaybackVideo = resolvedVideo
         activePlaybackPlaying = resolvedPlaying
+        if (resetSeekToZero) {
+            activePlaybackInitialSeekMs = 0L
+        }
         if (nextStageMode == CameraDetailTab.PLAYBACK && resolvedCursorMs > 0L) {
             livePlaybackCursorMs = resolvedCursorMs
         }
@@ -2041,6 +1827,12 @@ class MonitorViewModel(
     /**
      * Tải lại luồng trực tiếp của camera đang mở trên màn hình Live 1x1.
      */
+    fun toggleLiveCameraOriginalRatio(cameraId: Int) {
+        val next = !_uiState.value.isLiveCameraOriginalRatio
+        _uiState.update { it.copy(isLiveCameraOriginalRatio = next) }
+        monitorRepository.setCameraFitOriginalRatio(cameraId, next)
+    }
+
     fun reloadLiveCamera() {
         val current = _uiState.value.selectedCameras.getOrNull(0) ?: return
         updateSlot(0, current.camera.id) {
@@ -2093,16 +1885,6 @@ class MonitorViewModel(
             channel = normalizedChannel,
             isFallback = true
         )
-    }
-
-    fun getCameraLocationLabel(camera: CameraModel): String =
-        treeIndex.locationLabel(camera.id)
-
-    fun selectCameraFromTree(
-        camera: CameraModel,
-        onGridFull: (() -> Unit)? = null
-    ) {
-        openLiveCamera(camera)
     }
 
     fun addCamera(camera: CameraModel, slotIndex: Int, startPolling: Boolean = true) {
@@ -2428,9 +2210,6 @@ class MonitorViewModel(
     private val dateKeyFormatterThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
     }
-    private val dayDisplayFormatterThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
-        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
-    }
     private val timeOnlyFormatterThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
     }
@@ -2470,109 +2249,6 @@ class MonitorViewModel(
         else -> ""
     }
 
-    private fun playbackCacheKey(
-        cameraId: Int,
-        filter: TimeFilter,
-        channel: String,
-        customStartMs: Long = 0L,
-        customEndMs: Long = 0L,
-        customRangeFromMs: Long = 0L,
-        customRangeToMs: Long = 0L
-    ): String {
-        val todayDateKey = formatDateKey(System.currentTimeMillis())
-        val customToken = playbackCustomToken(
-            filter = filter,
-            customStartMs = customStartMs,
-            customEndMs = customEndMs,
-            customRangeFromMs = customRangeFromMs,
-            customRangeToMs = customRangeToMs
-        )
-        return if (customToken.isEmpty()) {
-            "${cameraId}_${filter.name}_${todayDateKey}_$channel"
-        } else {
-            "${cameraId}_${filter.name}_${customToken}_${todayDateKey}_$channel"
-        }
-    }
-
-    private fun getPlaybackSessionCache(
-        cameraId: Int,
-        filter: TimeFilter,
-        channel: String,
-        customStartMs: Long = 0L,
-        customEndMs: Long = 0L,
-        customRangeFromMs: Long = 0L,
-        customRangeToMs: Long = 0L
-    ): PlaybackSessionCacheEntry? {
-        val key = playbackCacheKey(
-            cameraId = cameraId,
-            filter = filter,
-            channel = channel,
-            customStartMs = customStartMs,
-            customEndMs = customEndMs,
-            customRangeFromMs = customRangeFromMs,
-            customRangeToMs = customRangeToMs
-        )
-        val entry = playbackSessionCache.get(key) ?: return null
-        if (System.currentTimeMillis() - entry.updatedAt > PLAYBACK_SESSION_CACHE_TTL_MS) {
-            playbackSessionCache.remove(key)
-            return null
-        }
-        return entry
-    }
-
-    private fun putPlaybackSessionCache(
-        cameraId: Int,
-        filter: TimeFilter,
-        channel: String,
-        customStartMs: Long,
-        customEndMs: Long,
-        customRangeFromMs: Long,
-        customRangeToMs: Long,
-        dayGroups: List<PlaybackDayGroup>,
-        hasMoreDays: Boolean
-    ) {
-        if (cameraId <= 0) return
-        val key = playbackCacheKey(
-            cameraId = cameraId,
-            filter = filter,
-            channel = channel,
-            customStartMs = customStartMs,
-            customEndMs = customEndMs,
-            customRangeFromMs = customRangeFromMs,
-            customRangeToMs = customRangeToMs
-        )
-        playbackSessionCache.put(
-            key,
-            PlaybackSessionCacheEntry(
-                dayGroups = dayGroups,
-                hasMoreDays = hasMoreDays,
-                nextSearchDayMs = playbackCurrentSearchDayMs,
-                minSearchDayMs = playbackMinSearchDayMs,
-                rangeMinMs = playbackRangeMinMs,
-                rangeMaxMs = playbackRangeMaxMs,
-                updatedAt = System.currentTimeMillis()
-            )
-        )
-    }
-
-    private fun resolveDayLabels(dateKey: String, dayStartMs: Long): Pair<String, String> {
-        val targetCal = Calendar.getInstance().apply { timeInMillis = dayStartMs }
-        val todayCal = Calendar.getInstance()
-        if (targetCal.get(Calendar.YEAR) == todayCal.get(Calendar.YEAR) &&
-            targetCal.get(Calendar.DAY_OF_YEAR) == todayCal.get(Calendar.DAY_OF_YEAR)
-        ) {
-            return "Hôm nay" to "Today"
-        }
-        val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-        if (targetCal.get(Calendar.YEAR) == yesterdayCal.get(Calendar.YEAR) &&
-            targetCal.get(Calendar.DAY_OF_YEAR) == yesterdayCal.get(Calendar.DAY_OF_YEAR)
-        ) {
-            return "Hôm qua" to "Yesterday"
-        }
-        val formatted = dayDisplayFormatterThreadLocal.get()?.format(Date(dayStartMs)) ?: dateKey
-        return formatted to formatted
-    }
-
     private fun normalizeVideoModel(v: VideoModel, streamChannel: String? = null): VideoModel {
         val millis = if (v.epochMillis > 0L) v.epochMillis else (parseVideoQueryTime(v.time) ?: 0L)
         val dispTime = if (millis > 0L) {
@@ -2601,42 +2277,6 @@ class MonitorViewModel(
         )
     }
 
-    /**
-     * Prefetch ảnh thumbnail của các video playback vào RAM/Disk cache của Coil ở nền
-     * để khi người dùng cuộn xuống các hàng tiếp theo, ảnh đã giải mã sẵn trong RAM (hiển thị 0ms, 120fps).
-     */
-    private fun prefetchPlaybackThumbnails(cameraId: Int, videos: List<VideoModel>) {
-        if (videos.isEmpty()) return
-        playbackThumbPrefetchJob?.cancel()
-        playbackThumbPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            val loader = Coil.imageLoader(app)
-            val memCache = loader.memoryCache
-            val urlsToFetch = videos.asSequence()
-                .map { it.thumbnailLink.ifEmpty { it.imageLink } }
-                .filter { it.isNotEmpty() && !MonitorCacheManager.failedPlaybackThumbUrls.contains(it) }
-                .distinct()
-                .take(24)
-                .toList()
-
-            for (url in urlsToFetch) {
-                val memKey = MonitorCacheManager.playbackThumbMemCacheKey(cameraId, url)
-                if (memCache != null && memCache[coil.memory.MemoryCache.Key(memKey)] != null) {
-                    continue
-                }
-                val req = ImageRequest.Builder(app)
-                    .data(MonitorCacheManager.coilDataModel(url))
-                    .size(SNAPSHOT_CARD_WIDTH_PX, SNAPSHOT_CARD_HEIGHT_PX)
-                    .precision(Precision.INEXACT)
-                    .allowHardware(true)
-                    .allowRgb565(true)
-                    .memoryCacheKey(memKey)
-                    .diskCacheKey(MonitorCacheManager.playbackThumbDiskCacheKey(cameraId, url))
-                    .build()
-                loader.enqueue(req)
-            }
-        }
-    }
-
     private fun startOfDayMillis(timeMs: Long): Long {
         val cal = Calendar.getInstance().apply {
             timeInMillis = timeMs
@@ -2663,48 +2303,6 @@ class MonitorViewModel(
         dateKeyFormatterThreadLocal.get()?.format(Date(dayMs))
             ?: SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(dayMs))
 
-    private fun parseDateKeyStartMillis(dateKey: String): Long? =
-        runCatching {
-            dateKeyFormatterThreadLocal.get()?.parse(dateKey)?.time
-        }.getOrNull()?.let(::startOfDayMillis)
-
-    fun applyPlaybackFilters(filter: TimeFilter) {
-        playbackPrewarmJob?.cancel()
-        playbackPrewarmJob = null
-        val prevState = _uiState.value
-        val todayStartMs = startOfDayMillis(System.currentTimeMillis())
-        val customStartMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateStartMs else prevState.playbackCustomStartMs
-        val customEndMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateEndMs else prevState.playbackCustomEndMs
-        val customRangeFromMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeFromMs else prevState.playbackCustomRangeFromMs
-        val customRangeToMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeToMs else prevState.playbackCustomRangeToMs
-
-        val (_, rangeMaxMs) = resolveMonitorTimeRangeMillis(filter, customStartMs, customEndMs, customRangeFromMs, customRangeToMs)
-        val targetDayStartMs = startOfDayMillis(rangeMaxMs).coerceAtMost(todayStartMs)
-        val sameDay = prevState.playbackSelectedDateMs == targetDayStartMs
-        val preserveCursor = if (sameDay && livePlaybackCursorMs > 0L) livePlaybackCursorMs else null
-
-        _uiState.update {
-            it.copy(
-                playbackTimeFilter = filter,
-                playbackCustomStartMs = customStartMs,
-                playbackCustomEndMs = customEndMs,
-                playbackCustomRangeFromMs = customRangeFromMs,
-                playbackCustomRangeToMs = customRangeToMs,
-                playbackSelectedDateMs = targetDayStartMs
-            )
-        }
-        fetchPlaybackTimelineForDate(
-            dayStartMs = targetDayStartMs,
-            isBackgroundPrewarm = false,
-            preserveCursorMs = preserveCursor,
-            forceRefresh = sameDay
-        )
-    }
-
-    fun resetPlaybackFilters() {
-        applyPlaybackFilters(TimeFilter.TODAY)
-    }
-
     /** Chọn một ngày cụ thể cho Timeline Xem lại (tự giới hạn không vượt quá hôm nay). */
     fun selectPlaybackDate(dayMillis: Long) {
         val todayStartMs = startOfDayMillis(System.currentTimeMillis())
@@ -2726,9 +2324,6 @@ class MonitorViewModel(
             todayStartMs -> TimeFilter.TODAY
             yesterdayStartMs -> TimeFilter.YESTERDAY
             else -> TimeFilter.CUSTOM_DATE
-        }
-        if (resolvedFilter == TimeFilter.CUSTOM_DATE) {
-            TimeFilter.setCustomDate(targetDayStartMs)
         }
         _uiState.update {
             it.copy(
@@ -2927,8 +2522,7 @@ class MonitorViewModel(
     }
 
     private fun isEnglishUi(): Boolean =
-        com.tenli.oneview.data.local.GlobalData.preferences
-            .getString("selected_language", "vi") == "en"
+        com.tenli.oneview.ui.utils.LocaleManager.getLocale(app).startsWith("en", ignoreCase = true)
 
     private fun resetPlaybackRecordingState() {
         playbackRecordingCameraId = null
@@ -3163,9 +2757,8 @@ class MonitorViewModel(
                 }
             } finally {
                 runCatching { workDir.deleteRecursively() }
-                withContext(Dispatchers.Main.immediate) {
-                    _uiState.update { it.copy(isExportingPlaybackRecording = false) }
-                }
+                // Cập nhật trực tiếp (thread-safe) không dùng withContext để luôn reset cờ ngay cả khi job bị cancel
+                _uiState.update { it.copy(isExportingPlaybackRecording = false) }
             }
         }
     }
@@ -3667,12 +3260,14 @@ class MonitorViewModel(
             } catch (_: Exception) {
                 // Giữ playbackDayHasOlderClips hiện tại để người dùng có thể nhấn tải lại nếu muốn
             } finally {
-                withContext(Dispatchers.Main.immediate) {
-                    val cur = _uiState.value
+                // Cập nhật trực tiếp (thread-safe) không dùng withContext để không bị CancellationException bỏ qua khi cancel
+                _uiState.update { cur ->
                     if (cur.selectedCameras.getOrNull(0)?.camera?.id == camera.id &&
                         cur.playbackSelectedDateMs == dayStartMs
                     ) {
-                        _uiState.update { it.copy(isLoadingOlderClipsInDay = false) }
+                        cur.copy(isLoadingOlderClipsInDay = false)
+                    } else {
+                        cur
                     }
                 }
             }
@@ -3727,39 +3322,6 @@ class MonitorViewModel(
         return prev to 0L
     }
 
-    fun selectPlaybackVideo(video: VideoModel?) {
-        var resolvedVideo: VideoModel? = null
-        var resolvedPlaying = false
-        _uiState.update { state ->
-            if (video == null) {
-                resolvedVideo = null
-                resolvedPlaying = false
-                state.copy(selectedPlaybackVideo = null, isPlaybackPlaying = false)
-            } else {
-                val current = state.selectedPlaybackVideo
-                val isSame = current != null &&
-                    current.videoLink == video.videoLink &&
-                    current.time == video.time
-                if (isSame) {
-                    val nextPlaying = !state.isPlaybackPlaying
-                    resolvedVideo = current
-                    resolvedPlaying = nextPlaying
-                    state.copy(isPlaybackPlaying = nextPlaying)
-                } else {
-                    resolvedVideo = video
-                    resolvedPlaying = true
-                    state.copy(
-                        playbackChannel = PlaybackTimelineEngine.inferClipChannel(video),
-                        selectedPlaybackVideo = video,
-                        isPlaybackPlaying = true
-                    )
-                }
-            }
-        }
-        activePlaybackVideo = resolvedVideo
-        activePlaybackPlaying = resolvedPlaying
-    }
-
     fun setPlaybackPlaying(isPlaying: Boolean) {
         var resolvedPlaying = false
         _uiState.update { state ->
@@ -3792,513 +3354,32 @@ class MonitorViewModel(
         )
     }
 
-    @Suppress("unused")
-    private fun fetchCameraPlaybacksLegacy(isBackgroundPrewarm: Boolean = false) {
-        val stateSnapshot = _uiState.value
-        val camera = stateSnapshot.selectedCameras.getOrNull(0)?.camera ?: return
-        val channel = stateSnapshot.playbackChannel
-        val filter = stateSnapshot.playbackTimeFilter
-        val customStartMs = stateSnapshot.playbackCustomStartMs
-        val customEndMs = stateSnapshot.playbackCustomEndMs
-        val customRangeFromMs = stateSnapshot.playbackCustomRangeFromMs
-        val customRangeToMs = stateSnapshot.playbackCustomRangeToMs
-
-        if (!isBackgroundPrewarm) {
-            playbackPrewarmJob?.cancel()
-            playbackPrewarmJob = null
-        }
-        playbackFetchJob?.cancel()
-        playbackLoadMoreDaysJob?.cancel()
-        for (job in playbackDayJobs.values) job.cancel()
-        playbackDayJobs.clear()
-
-        val cached = getPlaybackSessionCache(
-            cameraId = camera.id,
-            filter = filter,
-            channel = channel,
-            customStartMs = customStartMs,
-            customEndMs = customEndMs,
-            customRangeFromMs = customRangeFromMs,
-            customRangeToMs = customRangeToMs
-        )
-        val hasCachedGroups = cached != null && cached.dayGroups.isNotEmpty()
-
-        var resolvedAutoVideo: VideoModel? = null
-        var resolvedAutoPlaying = false
-        _uiState.update { state ->
-            val cachedGroups = if (hasCachedGroups) cached!!.dayGroups else emptyList()
-            val shouldAutoSelectFirst = state.cameraStageMode == CameraDetailTab.PLAYBACK &&
-                state.selectedPlaybackVideo == null &&
-                cachedGroups.isNotEmpty()
-            val firstVideo = if (shouldAutoSelectFirst) {
-                cachedGroups.firstOrNull { it.videos.isNotEmpty() }?.videos?.firstOrNull()
-            } else {
-                state.selectedPlaybackVideo
-            }
-            val nextPlaying = if (shouldAutoSelectFirst && firstVideo != null) true else state.isPlaybackPlaying
-            resolvedAutoVideo = firstVideo
-            resolvedAutoPlaying = nextPlaying
-            state.copy(
-                isLoadingPlaybacks = !isBackgroundPrewarm && !hasCachedGroups,
-                isLoadingMorePlaybackDays = false,
-                hasMorePlaybackDays = if (hasCachedGroups) cached!!.hasMoreDays else false,
-                playbackDayGroups = cachedGroups,
-                selectedPlaybackVideo = firstVideo,
-                isPlaybackPlaying = nextPlaying
-            )
-        }
-        if (_uiState.value.cameraStageMode == CameraDetailTab.PLAYBACK && activePlaybackVideo == null && resolvedAutoVideo != null) {
-            activePlaybackVideo = resolvedAutoVideo
-            activePlaybackPlaying = resolvedAutoPlaying
-        }
-
-        playbackFetchJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val anyBatchSucceeded = fetchPlaybackDaysBatchInternal(
-                    cameraId = camera.id,
-                    filter = filter,
-                    channel = channel,
-                    customStartMs = customStartMs,
-                    customEndMs = customEndMs,
-                    customRangeFromMs = customRangeFromMs,
-                    customRangeToMs = customRangeToMs,
-                    targetDaysCount = PLAYBACK_DAYS_BATCH,
-                    isInitial = true
-                )
-                if (anyBatchSucceeded) {
-                    val activeCamId = _uiState.value.selectedCameras.getOrNull(0)?.camera?.id
-                    if (activeCamId == camera.id) {
-                        playbackLoadedForCameraId = camera.id
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoadingPlaybacks = false,
-                        isLoadingMorePlaybackDays = false,
-                        hasMorePlaybackDays = if (it.playbackDayGroups.isNotEmpty()) it.hasMorePlaybackDays else false
-                    )
-                }
-            }
-        }
-    }
-
-    fun loadMorePlaybackDays() {
-        val state = _uiState.value
-        val camera = state.selectedCameras.getOrNull(0)?.camera ?: return
-        if (state.isLoadingPlaybacks || state.isLoadingMorePlaybackDays || !state.hasMorePlaybackDays) return
-
-        playbackLoadMoreDaysJob?.cancel()
-        playbackLoadMoreDaysJob = viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoadingMorePlaybackDays = true) }
-            try {
-                fetchPlaybackDaysBatchInternal(
-                    cameraId = camera.id,
-                    filter = state.playbackTimeFilter,
-                    channel = state.playbackChannel,
-                    customStartMs = state.playbackCustomStartMs,
-                    customEndMs = state.playbackCustomEndMs,
-                    customRangeFromMs = state.playbackCustomRangeFromMs,
-                    customRangeToMs = state.playbackCustomRangeToMs,
-                    targetDaysCount = PLAYBACK_DAYS_BATCH,
-                    isInitial = false
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _uiState.update { it.copy(isLoadingMorePlaybackDays = false) }
-            }
-        }
-    }
-
-    private suspend fun fetchPlaybackDaysBatchInternal(
-        cameraId: Int,
-        filter: TimeFilter,
-        channel: String,
-        customStartMs: Long,
-        customEndMs: Long,
-        customRangeFromMs: Long,
-        customRangeToMs: Long,
-        targetDaysCount: Int,
-        isInitial: Boolean
-    ): Boolean {
-        val expectedCustomToken = playbackCustomToken(
-            filter = filter,
-            customStartMs = customStartMs,
-            customEndMs = customEndMs,
-            customRangeFromMs = customRangeFromMs,
-            customRangeToMs = customRangeToMs
-        )
-        val (rangeMinMs, rangeMaxMs) = if (isInitial) {
-            resolveMonitorTimeRangeMillis(filter, customStartMs, customEndMs, customRangeFromMs, customRangeToMs)
-        } else {
-            playbackRangeMinMs to playbackRangeMaxMs
-        }
-        val minDay: Long? = if (isInitial) startOfDayMillis(rangeMinMs) else playbackMinSearchDayMs
-        var cursorDayMs: Long? = if (isInitial) startOfDayMillis(rangeMaxMs) else playbackCurrentSearchDayMs
-
-        val accumulatedNewGroups = mutableListOf<PlaybackDayGroup>()
-        var anyBatchSucceeded = false
-        var firstBatchError: Throwable? = null
-        var hasMoreDays = false
-        var scanRound = 0
-        val maxScanRounds = 4 // Tối đa quét 4 lô (32 ngày) nếu các ngày gần nhất trống
-
-        fun isStillMatchingCurrentState(state: MonitorUiState): Boolean {
-            return state.selectedCameras.getOrNull(0)?.camera?.id == cameraId &&
-                state.playbackTimeFilter == filter &&
-                state.playbackChannel == channel &&
-                playbackCustomToken(
-                    filter = state.playbackTimeFilter,
-                    customStartMs = state.playbackCustomStartMs,
-                    customEndMs = state.playbackCustomEndMs,
-                    customRangeFromMs = state.playbackCustomRangeFromMs,
-                    customRangeToMs = state.playbackCustomRangeToMs
-                ) == expectedCustomToken
-        }
-
-        while (scanRound < maxScanRounds) {
-            scanRound++
-            val startCursor = cursorDayMs
-            if (startCursor == null || minDay == null || startCursor < minDay) {
-                hasMoreDays = false
-                break
-            }
-
-            val dayMillisList = mutableListOf<Long>()
-            val cal = Calendar.getInstance().apply { timeInMillis = startCursor }
-            while (cal.timeInMillis >= minDay && dayMillisList.size < targetDaysCount) {
-                dayMillisList.add(cal.timeInMillis)
-                cal.add(Calendar.DAY_OF_YEAR, -1)
-            }
-
-            if (dayMillisList.isEmpty()) {
-                cursorDayMs = null
-                playbackCurrentSearchDayMs = null
-                hasMoreDays = false
-                break
-            }
-
-            val nextSearchDay = cal.timeInMillis
-            val moreDaysAfterRound = nextSearchDay >= minDay
-
-            val fetchedResults = coroutineScope {
-                dayMillisList.map { dayStartMs ->
-                    async {
-                        val dateKey = formatDateKey(dayStartMs)
-                        val (labelVi, labelEn) = resolveDayLabels(dateKey, dayStartMs)
-                        val dayEndMs = endOfDayMillis(dayStartMs)
-                        val fromMs = maxOf(dayStartMs, rangeMinMs)
-                        val toMs = minOf(dayEndMs, rangeMaxMs)
-                        val fromStr = formatVideoQueryTime(fromMs)
-                        val toStr = formatVideoQueryTime(toMs)
-
-                        val result = safeApiCall {
-                            monitorRepository.getVideoList(
-                                camera = cameraId,
-                                count = PLAYBACK_PER_DAY_COUNT,
-                                from = fromStr,
-                                to = toStr,
-                                channel = channel
-                            )
-                        }
-                        val response = result.getOrNull()
-                        val rawVideos = if (response?.isSuccessful == true) {
-                            response.body().orEmpty()
-                        } else {
-                            emptyList()
-                        }
-
-                        val normalizedVideos = rawVideos.map { normalizeVideoModel(it, streamChannel = channel) }
-
-                        PlaybackDayGroup(
-                            dateKey = dateKey,
-                            videos = normalizedVideos,
-                            hasMore = rawVideos.size >= PLAYBACK_PER_DAY_COUNT,
-                            isLoadingMore = false,
-                            labelVi = labelVi,
-                            labelEn = labelEn
-                        ) to result.exceptionOrNull()
-                    }
-                }.awaitAll()
-            }
-
-            if (!isStillMatchingCurrentState(_uiState.value)) return false
-
-            val fetchedGroups = fetchedResults.map { it.first }
-            val roundSucceeded = fetchedResults.any { it.second == null }
-            if (roundSucceeded) {
-                anyBatchSucceeded = true
-                cursorDayMs = if (moreDaysAfterRound) nextSearchDay else null
-                playbackRangeMinMs = rangeMinMs
-                playbackRangeMaxMs = rangeMaxMs
-                playbackMinSearchDayMs = minDay
-                playbackCurrentSearchDayMs = cursorDayMs
-                hasMoreDays = moreDaysAfterRound
-            } else {
-                // Lỗi mạng tạm thời: KHÔNG tịnh tiến playbackCurrentSearchDayMs để lần thử lại lấy đúng các ngày này
-                hasMoreDays = true
-            }
-            if (firstBatchError == null) {
-                firstBatchError = fetchedResults.firstNotNullOfOrNull { it.second }
-            }
-
-            if (roundSucceeded) {
-                val nonEmpty = fetchedGroups.filter { it.videos.isNotEmpty() }
-                accumulatedNewGroups.addAll(nonEmpty)
-            }
-
-            // Nếu đã tìm thấy ít nhất 1 ngày có bản ghi, hoặc không còn ngày cũ hơn, hoặc mạng lỗi -> dừng vòng quét
-            if (accumulatedNewGroups.isNotEmpty() || !hasMoreDays || !roundSucceeded) {
-                break
-            }
-        }
-
-        if (!isStillMatchingCurrentState(_uiState.value)) return false
-
-        var finalMergedGroups: List<PlaybackDayGroup> = emptyList()
-        var committed = false
-
-        withContext(Dispatchers.Main.immediate) {
-            if (!isStillMatchingCurrentState(_uiState.value)) return@withContext
-            var autoSelectedVideo: VideoModel? = null
-            var autoSelectedPlaying = false
-
-            _uiState.update { state ->
-                if (!isStillMatchingCurrentState(state)) return@update state
-                val merged = if (!anyBatchSucceeded) {
-                    state.playbackDayGroups
-                } else if (isInitial) {
-                    accumulatedNewGroups.distinctBy { it.dateKey }
-                } else {
-                    val existingByKey = state.playbackDayGroups.associateBy { it.dateKey }.toMutableMap()
-                    for (grp in accumulatedNewGroups) {
-                        existingByKey[grp.dateKey] = grp
-                    }
-                    existingByKey.values.sortedByDescending { it.dateKey }
-                }
-                finalMergedGroups = merged
-                committed = true
-                val nextHasMoreDays = when {
-                    anyBatchSucceeded -> hasMoreDays
-                    !isInitial -> true
-                    state.playbackDayGroups.isNotEmpty() -> state.hasMorePlaybackDays
-                    else -> false
-                }
-                val shouldAutoSelectFirst = state.cameraStageMode == CameraDetailTab.PLAYBACK &&
-                    state.selectedPlaybackVideo == null &&
-                    merged.isNotEmpty()
-                val firstVideo = if (shouldAutoSelectFirst) {
-                    merged.firstOrNull { it.videos.isNotEmpty() }?.videos?.firstOrNull()
-                } else {
-                    state.selectedPlaybackVideo
-                }
-                val nextPlaying = if (shouldAutoSelectFirst && firstVideo != null) true else state.isPlaybackPlaying
-                autoSelectedVideo = firstVideo
-                autoSelectedPlaying = nextPlaying
-                state.copy(
-                    playbackDayGroups = merged,
-                    selectedPlaybackVideo = firstVideo,
-                    isPlaybackPlaying = nextPlaying,
-                    isLoadingPlaybacks = false,
-                    isLoadingMorePlaybackDays = false,
-                    hasMorePlaybackDays = nextHasMoreDays,
-                    error = if (!anyBatchSucceeded) {
-                        firstBatchError?.toUserFriendlyMessage()?.takeIf { it.isNotEmpty() } ?: state.error
-                    } else {
-                        state.error
-                    }
-                )
-            }
-            if (committed &&
-                _uiState.value.cameraStageMode == CameraDetailTab.PLAYBACK &&
-                activePlaybackVideo == null &&
-                autoSelectedVideo != null
-            ) {
-                activePlaybackVideo = autoSelectedVideo
-                activePlaybackPlaying = autoSelectedPlaying
-            }
-        }
-
-        if (committed && anyBatchSucceeded) {
-            putPlaybackSessionCache(
-                cameraId = cameraId,
-                filter = filter,
-                channel = channel,
-                customStartMs = customStartMs,
-                customEndMs = customEndMs,
-                customRangeFromMs = customRangeFromMs,
-                customRangeToMs = customRangeToMs,
-                dayGroups = finalMergedGroups,
-                hasMoreDays = hasMoreDays
-            )
-            val newVideosForPrefetch = accumulatedNewGroups.flatMap { it.videos }
-            prefetchPlaybackThumbnails(cameraId, newVideosForPrefetch)
-        }
-        return committed && anyBatchSucceeded
-    }
-
-    /**
-     * Đồng bộ `loadMoreForDay(dateKey)` trong `PlaybackPage.vue` (lines 1047-1177, VMS mode):
-     * Lấy mốc thời gian của video cuối cùng trong ngày trừ đi 1 giây làm `to` tiếp theo và gọi `VMS/api/VideoList`.
-     */
-    fun loadMorePlaybackForDay(dateKey: String) {
-        val state = _uiState.value
-        val camera = state.selectedCameras.getOrNull(0)?.camera ?: return
-        val targetGroup = state.playbackDayGroups.find { it.dateKey == dateKey } ?: return
-        if (targetGroup.isLoadingMore || !targetGroup.hasMore || targetGroup.videos.isEmpty()) return
-
-        val lastVideo = targetGroup.videos.last()
-        val lastTimeMs = if (lastVideo.epochMillis > 0L) {
-            lastVideo.epochMillis
-        } else {
-            parseVideoQueryTime(lastVideo.time) ?: return
-        }
-        val dayStartMs = parseDateKeyStartMillis(dateKey) ?: return
-        val fromMs = maxOf(dayStartMs, playbackRangeMinMs)
-        val nextToMs = (lastTimeMs - 1000L).coerceAtLeast(fromMs)
-
-        val fromStr = formatVideoQueryTime(fromMs)
-        val nextToStr = formatVideoQueryTime(nextToMs)
-        val channel = state.playbackChannel
-        val filter = state.playbackTimeFilter
-        val customStartMs = state.playbackCustomStartMs
-        val customEndMs = state.playbackCustomEndMs
-        val customRangeFromMs = state.playbackCustomRangeFromMs
-        val customRangeToMs = state.playbackCustomRangeToMs
-        val expectedCustomToken = playbackCustomToken(
-            filter = filter,
-            customStartMs = customStartMs,
-            customEndMs = customEndMs,
-            customRangeFromMs = customRangeFromMs,
-            customRangeToMs = customRangeToMs
-        )
-
-        fun isMatchingPlaybackContext(cur: MonitorUiState): Boolean {
-            return cur.selectedCameras.getOrNull(0)?.camera?.id == camera.id &&
-                cur.playbackTimeFilter == filter &&
-                cur.playbackChannel == channel &&
-                playbackCustomToken(
-                    filter = cur.playbackTimeFilter,
-                    customStartMs = cur.playbackCustomStartMs,
-                    customEndMs = cur.playbackCustomEndMs,
-                    customRangeFromMs = cur.playbackCustomRangeFromMs,
-                    customRangeToMs = cur.playbackCustomRangeToMs
-                ) == expectedCustomToken
-        }
-
-        _uiState.update { cur ->
-            cur.copy(
-                playbackDayGroups = cur.playbackDayGroups.map { grp ->
-                    if (grp.dateKey == dateKey) grp.copy(isLoadingMore = true) else grp
-                }
-            )
-        }
-
-        playbackDayJobs[dateKey]?.cancel()
-        playbackDayJobs[dateKey] = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val result = safeApiCall {
-                    monitorRepository.getVideoList(
-                        camera = camera.id,
-                        count = PLAYBACK_PER_DAY_COUNT,
-                        from = fromStr,
-                        to = nextToStr,
-                        channel = channel
-                    )
-                }
-                val response = result.getOrNull()
-                if (response == null) {
-                    // Lỗi mạng tạm thời: giữ nguyên grp.hasMore, chỉ tắt isLoadingMore và không ghi đè cache
-                    _uiState.update { cur ->
-                        if (!isMatchingPlaybackContext(cur)) return@update cur
-                        cur.copy(
-                            playbackDayGroups = cur.playbackDayGroups.map { grp ->
-                                if (grp.dateKey == dateKey) grp.copy(isLoadingMore = false) else grp
-                            },
-                            error = result.exceptionOrNull()?.toUserFriendlyMessage()?.takeIf { it.isNotEmpty() } ?: cur.error
-                        )
-                    }
-                    return@launch
-                }
-
-                val rawVideos = response.body().orEmpty()
-                val newVideos = rawVideos.map { normalizeVideoModel(it, streamChannel = channel) }
-
-                var updatedGroups: List<PlaybackDayGroup>? = null
-                var latestHasMoreDays = false
-                _uiState.update { cur ->
-                    if (!isMatchingPlaybackContext(cur)) return@update cur
-                    val nextGroups = cur.playbackDayGroups.map { grp ->
-                        if (grp.dateKey != dateKey) {
-                            grp
-                        } else {
-                            val combined = (grp.videos + newVideos).distinctBy {
-                                it.videoLink.ifEmpty { it.time }
-                            }
-                            grp.copy(
-                                videos = combined,
-                                hasMore = rawVideos.size >= PLAYBACK_PER_DAY_COUNT && combined.size > grp.videos.size,
-                                isLoadingMore = false
-                            )
-                        }
-                    }
-                    updatedGroups = nextGroups
-                    latestHasMoreDays = cur.hasMorePlaybackDays
-                    cur.copy(playbackDayGroups = nextGroups)
-                }
-
-                val committedGroups = updatedGroups
-                if (committedGroups != null) {
-                    putPlaybackSessionCache(
-                        cameraId = camera.id,
-                        filter = filter,
-                        channel = channel,
-                        customStartMs = customStartMs,
-                        customEndMs = customEndMs,
-                        customRangeFromMs = customRangeFromMs,
-                        customRangeToMs = customRangeToMs,
-                        dayGroups = committedGroups,
-                        hasMoreDays = latestHasMoreDays
-                    )
-                    prefetchPlaybackThumbnails(camera.id, newVideos)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _uiState.update { cur ->
-                    if (!isMatchingPlaybackContext(cur)) return@update cur
-                    cur.copy(
-                        playbackDayGroups = cur.playbackDayGroups.map { grp ->
-                            if (grp.dateKey == dateKey) grp.copy(isLoadingMore = false) else grp
-                        }
-                    )
-                }
-            }
-        }
-    }
-
     // ---------------------------------------------------------------------------------------------
     // Sự kiện theo UUID của Camera đang chọn (`GET Data/api/Data?cameraUUID=...`)
     // ---------------------------------------------------------------------------------------------
 
-    fun applyCameraEventFilters(filter: TimeFilter, aiType: String?) {
+    fun applyCameraEventFilters(
+        filter: TimeFilter,
+        aiType: String?,
+        customDateStartMs: Long? = null,
+        customDateEndMs: Long? = null,
+        customRangeFromMs: Long? = null,
+        customRangeToMs: Long? = null
+    ) {
         cameraEventPrewarmJob?.cancel()
         cameraEventPrewarmJob = null
         val prevState = _uiState.value
-        val customStartMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateStartMs else prevState.cameraEventCustomStartMs
-        val customEndMs = if (filter == TimeFilter.CUSTOM_DATE) TimeFilter.customDateEndMs else prevState.cameraEventCustomEndMs
-        val customRangeFromMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeFromMs else prevState.cameraEventCustomRangeFromMs
-        val customRangeToMs = if (filter == TimeFilter.CUSTOM_RANGE) TimeFilter.customRangeToMs else prevState.cameraEventCustomRangeToMs
+        val resolvedStartMs = customDateStartMs ?: prevState.cameraEventCustomStartMs
+        val resolvedEndMs = customDateEndMs ?: prevState.cameraEventCustomEndMs
+        val resolvedRangeFromMs = customRangeFromMs ?: prevState.cameraEventCustomRangeFromMs
+        val resolvedRangeToMs = customRangeToMs ?: prevState.cameraEventCustomRangeToMs
         _uiState.update {
             it.copy(
                 cameraEventTimeFilter = filter,
-                cameraEventCustomStartMs = customStartMs,
-                cameraEventCustomEndMs = customEndMs,
-                cameraEventCustomRangeFromMs = customRangeFromMs,
-                cameraEventCustomRangeToMs = customRangeToMs,
+                cameraEventCustomStartMs = resolvedStartMs,
+                cameraEventCustomEndMs = resolvedEndMs,
+                cameraEventCustomRangeFromMs = resolvedRangeFromMs,
+                cameraEventCustomRangeToMs = resolvedRangeToMs,
                 cameraEventAiType = aiType,
                 isRefreshingCameraEvents = false
             )
@@ -4464,18 +3545,20 @@ class MonitorViewModel(
 
                 _uiState.update {
                     if (!isMatchingEventContext(it)) return@update it
+                    val nextHasMore = if (batchResult.apiSucceeded) {
+                        hasMore
+                    } else if (it.cameraEvents.isNotEmpty()) {
+                        it.hasMoreCameraEvents
+                    } else {
+                        false
+                    }
                     it.copy(
                         cameraEvents = if (batchResult.apiSucceeded || events.isNotEmpty()) events else it.cameraEvents,
                         isLoadingCameraEvents = false,
                         isRefreshingCameraEvents = false,
                         isPaginatingCameraEvents = false,
-                        hasMoreCameraEvents = if (batchResult.apiSucceeded) {
-                            hasMore
-                        } else if (it.cameraEvents.isNotEmpty()) {
-                            it.hasMoreCameraEvents
-                        } else {
-                            false
-                        },
+                        hasMoreCameraEvents = nextHasMore,
+                        cameraEventsPaginationVersion = if (nextHasMore) it.cameraEventsPaginationVersion + 1 else it.cameraEventsPaginationVersion,
                         error = if (!isBackgroundPrewarm) {
                             batchResult.firstError?.toUserFriendlyMessage()?.takeIf { msg -> msg.isNotEmpty() } ?: it.error
                         } else {
@@ -4597,13 +3680,25 @@ class MonitorViewModel(
                     val merged = (cur.cameraEvents + newEvents)
                         .distinctBy { ev -> ev.uniqueKey() }
                         .let { list -> if (resolvedTypes.size > 1) list.sortedWith(EventDescendingComparator) else list }
+                    val cursorAdvanced = !batchResult.reachedEnd && nextLastId != startId
+                    val nextHasMore = if (batchResult.apiSucceeded) {
+                        hasMore && (merged.size > cur.cameraEvents.size || cursorAdvanced)
+                    } else {
+                        cur.hasMoreCameraEvents
+                    }
+                    val shouldAdvanceEmptyCursor = batchResult.apiSucceeded &&
+                        batchResult.firstError == null &&
+                        nextHasMore &&
+                        merged.size == cur.cameraEvents.size &&
+                        cursorAdvanced
                     cur.copy(
                         isPaginatingCameraEvents = false,
                         cameraEvents = merged,
-                        hasMoreCameraEvents = if (batchResult.apiSucceeded) {
-                            hasMore && (merged.size > cur.cameraEvents.size || (!batchResult.reachedEnd && nextLastId != startId))
+                        hasMoreCameraEvents = nextHasMore,
+                        cameraEventsPaginationVersion = if (shouldAdvanceEmptyCursor) {
+                            cur.cameraEventsPaginationVersion + 1
                         } else {
-                            cur.hasMoreCameraEvents
+                            cur.cameraEventsPaginationVersion
                         },
                         error = batchResult.firstError?.toUserFriendlyMessage()?.takeIf { msg -> msg.isNotEmpty() } ?: cur.error
                     )

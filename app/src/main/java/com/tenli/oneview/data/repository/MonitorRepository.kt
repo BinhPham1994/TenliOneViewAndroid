@@ -22,6 +22,7 @@ import com.tenli.oneview.model.network.VMSServiceModel
 import com.tenli.oneview.model.network.VideoModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import retrofit2.Response
 
@@ -40,6 +41,9 @@ class MonitorRepository(
 
     val snapshotUpdates: SharedFlow<Pair<Int, String>>
         get() = MonitorCacheManager.snapshotUpdates
+
+    val favoriteCameraIdsFlow: StateFlow<Set<Int>>
+        get() = MonitorCacheManager.favoriteCameraIdsFlow
 
     val failedPlaybackThumbUrls: MutableSet<String>
         get() = MonitorCacheManager.failedPlaybackThumbUrls
@@ -132,6 +136,16 @@ class MonitorRepository(
 
     fun getCamerasInMemory(): List<CameraModel> =
         EventCacheManager.getCamerasInMemory()
+
+    fun getCameraFitOriginalRatioInMemory(cameraId: Int): Boolean? =
+        MonitorCacheManager.getCameraFitOriginalRatioInMemory(cameraId)
+
+    suspend fun getCameraFitOriginalRatio(cameraId: Int): Boolean =
+        MonitorCacheManager.getCameraFitOriginalRatio(appContext, cameraId)
+
+    fun setCameraFitOriginalRatio(cameraId: Int, isOriginalRatio: Boolean) {
+        MonitorCacheManager.setCameraFitOriginalRatio(appContext, cameraId, isOriginalRatio)
+    }
 
     fun getAiServicesInMemory(): List<AIServiceModel> =
         EventCacheManager.getAiServicesInMemory()

@@ -83,15 +83,19 @@ class LoginViewModel(
     private fun stripDomainScheme(raw: String): String = normalizeDomainInput(raw)
 
     fun onDomainChanged(domain: String) {
+        loginJob?.cancel()
+        loginJob = null
         val cleaned = if (domain.contains("://")) {
             domain.replace(SCHEME_REGEX, "")
         } else {
             domain
         }
-        _uiState.update { it.copy(domain = cleaned, isDomainFromQr = false) }
+        _uiState.update { it.copy(domain = cleaned, isDomainFromQr = false, isLoading = false) }
     }
 
     fun onQrDomainScanned(scannedDomain: String) {
+        loginJob?.cancel()
+        loginJob = null
         _uiState.update {
             it.copy(
                 step = LoginStep.CREDENTIALS,
@@ -99,12 +103,33 @@ class LoginViewModel(
                 isDomainFromQr = true,
                 email = "",
                 password = "",
-                showPassword = false
+                showPassword = false,
+                isLoading = false
             )
         }
     }
 
-    fun onProceedToCredentialsStep() {
+    fun onProceedToCredentialsStep(): Boolean {
+        val domain = _uiState.value.domain
+        val isEn = LocaleManager.getLocale(getApplication()).startsWith("en")
+        when {
+            domain.isBlank() -> {
+                MobileTopPopupManager.error(
+                    if (isEn) "Please enter project domain" else "Vui lòng nhập domain dự án"
+                )
+                return false
+            }
+            !isValidProjectDomain(domain) -> {
+                MobileTopPopupManager.error(
+                    if (isEn) "Invalid project domain" else "Domain dự án không hợp lệ"
+                )
+                return false
+            }
+            !NetworkMonitor.isNetworkAvailable() -> {
+                MobileTopPopupManager.error(noNetworkMessage(isEn))
+                return false
+            }
+        }
         _uiState.update {
             it.copy(
                 step = LoginStep.CREDENTIALS,
@@ -115,9 +140,15 @@ class LoginViewModel(
                 showPassword = false
             )
         }
+        return true
     }
 
     fun onBackToDomainStep() {
+        // Không cho huỷ giữa chừng khi đang xác thực: job có thể đang ghi phiên (RAM + prefs),
+        // huỷ lúc này dễ để lại phiên nửa vời (token trong RAM nhưng chưa lưu, hoặc ngược lại).
+        if (_uiState.value.isLoading) return
+        loginJob?.cancel()
+        loginJob = null
         val wasFromQr = _uiState.value.isDomainFromQr
         if (wasFromQr) {
             GlobalData.preferences.edit {
@@ -132,7 +163,8 @@ class LoginViewModel(
                 isDomainFromQr = false,
                 email = "",
                 password = "",
-                showPassword = false
+                showPassword = false,
+                isLoading = false
             )
         }
     }

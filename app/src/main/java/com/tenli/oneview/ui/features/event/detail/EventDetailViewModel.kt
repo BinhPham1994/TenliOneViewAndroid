@@ -29,6 +29,7 @@ import com.tenli.oneview.ui.features.event.eventTimeToSeconds
 import com.tenli.oneview.ui.features.event.resolveCameraForEvent
 import com.tenli.oneview.ui.features.event.uniqueKey
 import com.tenli.oneview.ui.utils.LocaleManager
+import com.tenli.oneview.ui.utils.MediaActionHelper
 import com.tenli.oneview.util.BackendHttpException
 import com.tenli.oneview.util.safeApiCall
 import com.tenli.oneview.util.toUserFriendlyMessage
@@ -36,11 +37,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,8 +74,17 @@ data class EventDetailUiState(
     val liveCameraSnapshotUrl: String? = null,
     val aiServices: List<AIServiceModel> = emptyList(),
     val profileList: List<BsProfileModel> = emptyList(),
-    val profileGroupList: List<BsProfileGroupModel> = emptyList()
+    val profileGroupList: List<BsProfileGroupModel> = emptyList(),
+    val isDownloadingMedia: Boolean = false,
+    val isSharingMedia: Boolean = false,
+    val isReporting: Boolean = false
 )
+
+/** Sự kiện một lần (one-shot) từ ViewModel gửi lên UI. */
+sealed interface EventDetailUiEvent {
+    /** Báo cáo sự kiện sai thành công -> UI hiển thị thông báo và đóng màn hình. */
+    data object ReportedFalse : EventDetailUiEvent
+}
 
 class EventDetailViewModel(
     application: Application,
@@ -131,6 +144,11 @@ class EventDetailViewModel(
     private var hasAttemptedCameraFetch: Boolean = false
     private var hasAttemptedProfileFetch: Boolean = false
     private var loadedRelatedKey: String? = null
+    /** Mốc (eventId + khoảng thời gian) của truy vấn Sự kiện liên quan đang chạy gần nhất. */
+    private var relatedAnchorKey: String? = null
+
+    private val _uiEvents = Channel<EventDetailUiEvent>(Channel.BUFFERED)
+    val uiEvents: Flow<EventDetailUiEvent> = _uiEvents.receiveAsFlow()
 
     private val isEnglishLocale: Boolean
         get() = LocaleManager.getLocale(getApplication()).startsWith("en")
@@ -172,8 +190,10 @@ class EventDetailViewModel(
                     }
 
                     if (foundEvent == null) {
-                        val response = eventRepository.getDataList(lastId = eventId + 1, count = 1)
-                        if (response.isSuccessful) {
+                        val response = com.tenli.oneview.util.safeApiCall {
+                            eventRepository.getDataList(lastId = eventId + 1, count = 1)
+                        }.getOrNull()
+                        if (response != null && response.isSuccessful) {
                             val first = response.body()?.firstOrNull()
                             if (first != null && first.id == eventId) {
                                 foundEvent = first
@@ -397,7 +417,7 @@ class EventDetailViewModel(
                     } else {
                         state.copy(
                             isLoading = false,
-                            error = e.localizedMessage,
+                            error = e.toUserFriendlyMessage(isEn),
                             liveStreamLoading = nextLiveLoading,
                             liveStreamError = nextLiveError
                         )
@@ -407,30 +427,45 @@ class EventDetailViewModel(
         }
     }
 
-    /** Đổi sự kiện đang xem (ảnh/video/thông tin), hủy luồng live của sự kiện trước. */
-    private fun showEvent(event: EventData) {
+    /** Đổi sự kiện đang xem (ảnh/video/thông tin), hủy luồng live và các truy vấn phụ của sự kiện trước. */
+    private fun showEvent(event: EventData, cancelRelatedJob: Boolean = true) {
         liveStreamJob?.cancel()
+        licensePlateJob?.cancel()
+        if (cancelRelatedJob) {
+            relatedEventsJob?.cancel()
+            relatedEventsJob = null
+            relatedAnchorKey = null
+            loadedRelatedKey = null
+        }
         liveRetryCount = 0
         liveFallbackTried = false
         pendingLiveStreamOnCameraResolved = false
         _uiState.update {
-            val resolvedCam = resolveCameraForEvent(event, it.cameraList) ?: it.camera
+            // Không kế thừa camera của sự kiện trước nếu camera của sự kiện mới không có trong danh sách
+            val resolvedCam = resolveCameraForEvent(event, it.cameraList)
             val resolvedSnap = resolvedCam?.id?.let { camId ->
                 eventRepository.getCachedCameraImageLinkInMemory(camId)
             }?.let(::resolveFullMediaUrl)?.takeIf { it.isNotEmpty() }
+            val nextChannel = if (resolvedCam != null && resolvedCam.sub.isNotBlank()) 1 else 0
             it.copy(
                 event = event,
                 camera = resolvedCam,
                 liveStreamUrl = null,
                 liveStreamLoading = false,
                 liveStreamError = null,
-                liveCameraSnapshotUrl = resolvedSnap
+                liveStreamChannel = nextChannel,
+                liveCameraSnapshotUrl = resolvedSnap,
+                showRelatedPlates = false,
+                relatedPlatesLoading = false,
+                licensePlateEvents = emptyList(),
+                // Job tải danh sách liên quan bị hủy -> không để spinner treo
+                isJourneyLoading = if (cancelRelatedJob) false else it.isJourneyLoading
             )
         }
     }
 
     fun selectEvent(event: EventData) {
-        showEvent(event)
+        showEvent(event, cancelRelatedJob = true)
     }
 
     /**
@@ -438,21 +473,8 @@ class EventDetailViewModel(
      * cập nhật khung xem trên cùng ngay lập tức và KHÔNG tải lại danh sách khi sự kiện đã nằm trong lịch sử.
      */
     fun selectRelatedEvent(event: EventData) {
-        licensePlateJob?.cancel()
-        showEvent(event)
-        if (_uiState.value.showRelatedPlates) {
-            _uiState.update {
-                it.copy(
-                    showRelatedPlates = false,
-                    relatedPlatesLoading = false,
-                    licensePlateEvents = emptyList()
-                )
-            }
-        }
         val alreadyInHistory = _uiState.value.relatedEvents.any { it.id == event.id }
-        if (!alreadyInHistory) {
-            loadedRelatedKey = null
-        }
+        showEvent(event, cancelRelatedJob = !alreadyInHistory)
     }
 
     /** Đảm bảo danh sách Sự kiện liên quan đã được tải khi người dùng mở bottom sheet. */
@@ -641,6 +663,7 @@ class EventDetailViewModel(
         val cachedRelated = eventRepository.getRelatedEventsInMemory(targetEvent.id, cacheCode)
 
         relatedEventsJob?.cancel()
+        relatedAnchorKey = anchorKey
         relatedEventsJob = viewModelScope.launch {
             if (cachedRelated != null) {
                 _uiState.update { it.copy(relatedEvents = cachedRelated, isJourneyLoading = false) }
@@ -678,8 +701,14 @@ class EventDetailViewModel(
                 }
 
                 eventRepository.cacheRelatedEventsInMemory(targetEvent.id, cacheCode, sorted)
-                loadedRelatedKey = anchorKey
-                _uiState.update { it.copy(relatedEvents = sorted, isJourneyLoading = false) }
+                // Chỉ commit khi đây vẫn là truy vấn mới nhất (cùng mốc sự kiện + khoảng thời gian).
+                // Chọn 1 sự kiện đã có trong lịch sử vẫn giữ mốc cũ nên kết quả mới vẫn được áp dụng.
+                if (relatedAnchorKey == anchorKey) {
+                    loadedRelatedKey = anchorKey
+                    _uiState.update { it.copy(relatedEvents = sorted, isJourneyLoading = false) }
+                } else {
+                    _uiState.update { it.copy(isJourneyLoading = false) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -715,6 +744,7 @@ class EventDetailViewModel(
     }
 
     private fun fetchLicensePlateEvents(eventTime: Double, cameraUUID: String?) {
+        val targetEventId = _uiState.value.event?.id
         licensePlateJob?.cancel()
         licensePlateJob = viewModelScope.launch {
             try {
@@ -732,7 +762,13 @@ class EventDetailViewModel(
                         response.body() ?: emptyList(),
                         camerasForPerm
                     ).distinctBy { it.uniqueKey() }
-                    _uiState.update { it.copy(licensePlateEvents = events, relatedPlatesLoading = false) }
+                    _uiState.update { cur ->
+                        if (cur.event?.id == targetEventId && cur.showRelatedPlates) {
+                            cur.copy(licensePlateEvents = events, relatedPlatesLoading = false)
+                        } else {
+                            cur.copy(relatedPlatesLoading = false)
+                        }
+                    }
                 } else {
                     _uiState.update { it.copy(relatedPlatesLoading = false) }
                 }
@@ -1001,22 +1037,146 @@ class EventDetailViewModel(
         }
     }
 
-    fun reportEventAsFalse(eventId: Int, onSuccess: () -> Unit, onError: (String) -> Unit) {
+    fun reportEventAsFalse(eventId: Int) {
         if (reportJob?.isActive == true) return
         val isEn = isEnglishLocale
+        _uiState.update { it.copy(isReporting = true) }
         reportJob = viewModelScope.launch {
             try {
                 val response = eventRepository.reportEventAsFalse(eventId)
                 if (response.isSuccessful) {
-                    onSuccess()
+                    MobileTopPopupManager.success(
+                        if (isEn) "Reported false event successfully" else "Đã báo cáo sự kiện sai"
+                    )
+                    _uiEvents.trySend(EventDetailUiEvent.ReportedFalse)
                 } else {
-                    onError(if (isEn) "Error reporting event: ${response.code()}" else "Lỗi khi báo cáo: ${response.code()}")
+                    MobileTopPopupManager.error(
+                        if (isEn) "Error reporting event: ${response.code()}" else "Lỗi khi báo cáo: ${response.code()}"
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error reporting event", e)
-                onError(if (isEn) "Connection error while reporting" else "Lỗi kết nối khi báo cáo")
+                MobileTopPopupManager.error(
+                    if (isEn) "Connection error while reporting" else "Lỗi kết nối khi báo cáo"
+                )
+            } finally {
+                _uiState.update { it.copy(isReporting = false) }
+            }
+        }
+    }
+
+    /** Tải ảnh (kèm khung AI) hoặc video sự kiện về thư viện; chạy trong viewModelScope nên không bị hủy khi cuộn. */
+    internal fun downloadEventMedia(
+        eventId: Int,
+        selectedTab: EventMediaTab,
+        display: EventDetailDisplay,
+        isEn: Boolean
+    ) {
+        if (_uiState.value.isDownloadingMedia) return
+        val prefersVideo = selectedTab == EventMediaTab.EVENT_VIDEO && !display.videoUrl.isNullOrBlank()
+        val primaryImgUrl = display.imageUrl ?: display.cropUrls.firstOrNull()
+        val onlyVideoAvailable = primaryImgUrl.isNullOrBlank() && !display.videoUrl.isNullOrBlank()
+        val appContext = getApplication<Application>().applicationContext
+
+        val action: (suspend () -> Unit)? = when {
+            prefersVideo || onlyVideoAvailable -> {
+                val vUrl = display.videoUrl.orEmpty()
+                suspend {
+                    MediaActionHelper.downloadEventVideoToGallery(
+                        context = appContext,
+                        videoUrl = vUrl,
+                        eventId = eventId,
+                        isEn = isEn
+                    )
+                }
+            }
+            !primaryImgUrl.isNullOrBlank() -> {
+                val boxesToDraw = if (primaryImgUrl == display.imageUrl) display.boxes else emptyList()
+                suspend {
+                    MediaActionHelper.downloadEventImageToGallery(
+                        context = appContext,
+                        imageUrl = primaryImgUrl,
+                        boxes = boxesToDraw,
+                        eventId = eventId,
+                        isEn = isEn
+                    )
+                }
+            }
+            else -> null
+        }
+        if (action == null) {
+            MobileTopPopupManager.warning(
+                if (isEn) "No media available to save" else "Không có hình ảnh hoặc video để tải về"
+            )
+            return
+        }
+        _uiState.update { it.copy(isDownloadingMedia = true) }
+        viewModelScope.launch {
+            try {
+                action()
+            } finally {
+                _uiState.update { it.copy(isDownloadingMedia = false) }
+            }
+        }
+    }
+
+    /** Chia sẻ sự kiện kèm ảnh đã vẽ khung AI (fallback văn bản nếu không có ảnh). */
+    internal fun shareEventMedia(
+        eventId: Int,
+        display: EventDetailDisplay,
+        isEn: Boolean
+    ) {
+        if (_uiState.value.isSharingMedia) return
+        val appContext = getApplication<Application>().applicationContext
+        val primaryImgUrl = display.imageUrl ?: display.cropUrls.firstOrNull()
+        val boxesToDraw = if (primaryImgUrl == display.imageUrl) display.boxes else emptyList()
+        val title = display.aiTaskTitle
+        val subjectText = if (isEn) "[AI Event] $title" else "[Sự kiện AI] $title"
+        val timeText = listOf(display.formattedTime, display.formattedDate)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        val shareText = buildString {
+            appendLine(subjectText)
+            if (display.plateNumber.isNotEmpty()) {
+                appendLine(if (isEn) "License plate: ${display.plateNumber}" else "Biển số xe: ${display.plateNumber}")
+            }
+            if (display.isQrOrder && display.qrCodeText.isNotEmpty()) {
+                appendLine(if (isEn) "Order / QR Code: ${display.qrCodeText}" else "Mã đơn hàng (QR): ${display.qrCodeText}")
+            }
+            if (display.isContainer && display.containerCodeText.isNotEmpty()) {
+                appendLine(if (isEn) "Container Code: ${display.containerCodeText}" else "Mã Container: ${display.containerCodeText}")
+            }
+            if (display.isContainer && display.containerIsoCode.isNotEmpty()) {
+                appendLine(if (isEn) "ISO Code: ${display.containerIsoCode}" else "Mã ISO: ${display.containerIsoCode}")
+            }
+            display.face?.let { face ->
+                if (face.profileName.isNotBlank() && face.profileName != "---") {
+                    appendLine(if (isEn) "Identity: ${face.profileName}" else "Định danh: ${face.profileName}")
+                }
+            }
+            display.fireAlertLabel?.let { fireLabel ->
+                appendLine(if (isEn) "Alert type: $fireLabel" else "Loại cảnh báo: $fireLabel")
+            }
+            appendLine(if (isEn) "Location: ${display.locationText}" else "Vị trí: ${display.locationText}")
+            append(if (isEn) "Time: $timeText" else "Thời gian: $timeText")
+        }
+
+        _uiState.update { it.copy(isSharingMedia = true) }
+        viewModelScope.launch {
+            try {
+                MediaActionHelper.shareEventWithMedia(
+                    context = appContext,
+                    imageUrl = primaryImgUrl,
+                    boxes = boxesToDraw,
+                    eventId = eventId,
+                    subjectText = subjectText,
+                    shareText = shareText,
+                    chooserTitle = if (isEn) "Share event" else "Chia sẻ sự kiện"
+                )
+            } finally {
+                _uiState.update { it.copy(isSharingMedia = false) }
             }
         }
     }

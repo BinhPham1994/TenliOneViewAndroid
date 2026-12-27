@@ -21,12 +21,13 @@ import java.util.concurrent.atomic.AtomicLong
 
 @UnstableApi
 class WebSocketDataSource(
-    private val okHttpClient: OkHttpClient,
-    private val token: String? = null
+    private val okHttpClient: OkHttpClient
 ) : BaseDataSource(true) {
 
+    private val stateLock = Any()
     @Volatile
     private var webSocket: WebSocket? = null
+    @Volatile
     private var dataSpec: DataSpec? = null
     // Giới hạn kích thước queue đủ chứa burst keyframe fMP4 mà không làm tràn bộ nhớ RAM
     private val dataQueue = LinkedBlockingQueue<ByteArray>(MAX_QUEUED_CHUNKS)
@@ -36,6 +37,8 @@ class WebSocketDataSource(
     private var currentBufferPosition = 0
     @Volatile
     private var isOpen = false
+    @Volatile
+    private var transferStartedFlag = false
     @Volatile
     private var error: IOException? = null
 
@@ -69,17 +72,22 @@ class WebSocketDataSource(
             isOpen = false
             throw IOException("Invalid WebSocket URL: $urlStr", e)
         }
-        clearQueue()
-        currentBuffer = null
-        currentBufferPosition = 0
-        error = null
-        isOpen = true
-        val gen = openGeneration.incrementAndGet()
-        
+        val gen = synchronized(stateLock) {
+            val prevWs = webSocket
+            webSocket = null
+            prevWs?.let { runCatching { it.cancel() } }
+            clearQueue()
+            currentBuffer = null
+            currentBufferPosition = 0
+            error = null
+            isOpen = true
+            openGeneration.incrementAndGet()
+        }
+
         transferInitializing(dataSpec)
 
         try {
-            webSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+            val ws = okHttpClient.newWebSocket(request, object : WebSocketListener() {
                 private fun isCurrentGeneration(): Boolean = openGeneration.get() == gen
 
                 override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -98,10 +106,14 @@ class WebSocketDataSource(
                         if (newTotalBytes > MAX_QUEUED_BYTES || !dataQueue.offer(chunk)) {
                             // Không poll() bỏ 1 chunk giữa chừng vì làm hỏng cấu trúc moof/mdat của fMP4.
                             // Báo lỗi tràn bộ đệm để LiveStreamPlayer tự kết nối lại luồng mới từ keyframe.
-                            error = IOException("WebSocket live buffer overflow")
-                            isOpen = false
-                            clearQueue()
-                            dataQueue.offer(ByteArray(0))
+                            synchronized(stateLock) {
+                                if (isCurrentGeneration()) {
+                                    error = IOException("WebSocket live buffer overflow")
+                                    isOpen = false
+                                    clearQueue()
+                                    dataQueue.offer(ByteArray(0))
+                                }
+                            }
                             runCatching { webSocket.cancel() }
                         }
                     } else {
@@ -111,31 +123,60 @@ class WebSocketDataSource(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (!isCurrentGeneration()) return
-                    if (BuildConfig.DEBUG) Log.d("WebSocketDataSource", "WebSocket Closed: $code $reason")
-                    if (isOpen) {
-                        error = IOException("WebSocket closed unexpectedly: $code $reason")
+                    synchronized(stateLock) {
+                        if (!isCurrentGeneration()) return
+                        if (BuildConfig.DEBUG) Log.d("WebSocketDataSource", "WebSocket Closed: $code $reason")
+                        if (isOpen) {
+                            error = IOException("WebSocket closed unexpectedly: $code $reason")
+                        }
+                        isOpen = false
+                        clearQueue()
+                        dataQueue.offer(ByteArray(0)) // Unblock read
                     }
-                    isOpen = false
-                    clearQueue()
-                    dataQueue.offer(ByteArray(0)) // Unblock read
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (!isCurrentGeneration()) return
-                    if (BuildConfig.DEBUG) Log.e("WebSocketDataSource", "WebSocket Failure", t)
-                    error = IOException("WebSocket failure", t)
-                    isOpen = false
-                    clearQueue()
-                    dataQueue.offer(ByteArray(0)) // Unblock read
+                    synchronized(stateLock) {
+                        if (!isCurrentGeneration()) return
+                        if (BuildConfig.DEBUG) Log.e("WebSocketDataSource", "WebSocket Failure", t)
+                        error = IOException("WebSocket failure", t)
+                        isOpen = false
+                        clearQueue()
+                        dataQueue.offer(ByteArray(0)) // Unblock read
+                    }
                 }
             })
+            val shouldCancel = synchronized(stateLock) {
+                if (openGeneration.get() == gen && isOpen) {
+                    webSocket = ws
+                    false
+                } else {
+                    true
+                }
+            }
+            if (shouldCancel) {
+                runCatching { ws.cancel() }
+                throw IOException("WebSocket closed during open")
+            }
+        } catch (e: IOException) {
+            synchronized(stateLock) {
+                if (openGeneration.get() == gen) {
+                    openGeneration.incrementAndGet()
+                    isOpen = false
+                }
+            }
+            throw e
         } catch (e: Exception) {
-            openGeneration.incrementAndGet()
-            isOpen = false
+            synchronized(stateLock) {
+                if (openGeneration.get() == gen) {
+                    openGeneration.incrementAndGet()
+                    isOpen = false
+                }
+            }
             throw IOException("Failed to initialize WebSocket", e)
         }
-        
+
+        transferStartedFlag = true
         transferStarted(dataSpec)
         return C.LENGTH_UNSET.toLong()
     }
@@ -185,16 +226,21 @@ class WebSocketDataSource(
 
     override fun close() {
         if (BuildConfig.DEBUG) Log.d("WebSocketDataSource", "Closing WebSocket")
-        openGeneration.incrementAndGet()
-        val wasOpen = isOpen
-        isOpen = false
-        val ws = webSocket
-        webSocket = null
-        currentBuffer = null
-        currentBufferPosition = 0
-        clearQueue()
-        // Unblock any thread stuck in read() waiting on dataQueue.poll()
-        dataQueue.offer(ByteArray(0))
+        val ws: WebSocket?
+        val shouldNotifyTransferEnded: Boolean
+        synchronized(stateLock) {
+            openGeneration.incrementAndGet()
+            isOpen = false
+            ws = webSocket
+            webSocket = null
+            currentBuffer = null
+            currentBufferPosition = 0
+            clearQueue()
+            // Unblock any thread stuck in read() waiting on dataQueue.poll()
+            dataQueue.offer(ByteArray(0))
+            shouldNotifyTransferEnded = transferStartedFlag
+            transferStartedFlag = false
+        }
         if (ws != null) {
             try {
                 if (!ws.close(1000, "Player closed")) {
@@ -204,7 +250,7 @@ class WebSocketDataSource(
                 runCatching { ws.cancel() }
             }
         }
-        if (wasOpen) {
+        if (shouldNotifyTransferEnded) {
             transferEnded()
         }
     }

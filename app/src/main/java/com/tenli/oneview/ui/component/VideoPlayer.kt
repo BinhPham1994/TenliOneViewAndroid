@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -70,6 +71,23 @@ import kotlinx.coroutines.isActive as isCoroutineActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private class VideoPlayerResource(
+    val value: ExoPlayer,
+    private val onRelease: () -> Unit
+) : RememberObserver {
+    private var released = false
+
+    fun releaseOnce() {
+        if (released) return
+        released = true
+        onRelease()
+    }
+
+    override fun onRemembered() = Unit
+    override fun onForgotten() = releaseOnce()
+    override fun onAbandoned() = releaseOnce()
+}
+
 @SuppressLint("InflateParams")
 @OptIn(UnstableApi::class)
 @Composable
@@ -102,13 +120,12 @@ fun VideoPlayer(
 ) {
     var isError by remember(videoUrl) { mutableStateOf(false) }
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val coroutineScope = rememberCoroutineScope()
     var isVideoReady by remember(videoUrl) { mutableStateOf(false) }
     var isActuallyPlaying by remember(videoUrl) { mutableStateOf(false) }
     var isControllerShown by remember(videoUrl) { mutableStateOf(showControllerInitially) }
     var zoomScale by remember(videoUrl) { mutableFloatStateOf(1f) }
-    var zoomOffsetX by remember(videoUrl) { mutableFloatStateOf(0f) }
-    var zoomOffsetY by remember(videoUrl) { mutableFloatStateOf(0f) }
     val zoomValuesHolder = remember(videoUrl) { floatArrayOf(1f, 0f, 0f) }
     val zoomAnimJobHolder = remember(videoUrl) { arrayOfNulls<Job>(1) }
     val authRefreshJobHolder = remember(videoUrl) { arrayOfNulls<Job>(1) }
@@ -189,8 +206,6 @@ fun VideoPlayer(
         zoomValuesHolder[1] = clamped.x
         zoomValuesHolder[2] = clamped.y
         zoomScale = s
-        zoomOffsetX = clamped.x
-        zoomOffsetY = clamped.y
         syncSurfaceZoom(playerViewHolder[0], s, clamped.x, clamped.y)
         val nowZoomed = s > 1.02f
         if (wasZoomed != nowZoomed) {
@@ -227,22 +242,29 @@ fun VideoPlayer(
         }
     }
 
-    fun createAuthenticatedMediaSource(token: String) =
-        androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+    fun createAuthenticatedMediaSource(token: String): androidx.media3.exoplayer.source.MediaSource {
+        val attachAuth = token.isNotBlank() &&
+            com.tenli.oneview.data.network.retrofit.HostResolver.shouldAttachAuthHeader(videoUrl)
+        return androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
             DefaultHttpDataSource.Factory()
                 .setConnectTimeoutMs(10_000)
                 .setReadTimeoutMs(15_000)
-                .setAllowCrossProtocolRedirects(true)
+                // Chỉ bật redirect xuyên giao thức khi không gửi Bearer JWT để tránh rò rỉ token ra host ngoài
+                .setAllowCrossProtocolRedirects(!attachAuth)
                 .apply {
-                    if (token.isNotBlank() && !VideoFrameCache.isPresignedUrl(videoUrl)) {
+                    if (attachAuth) {
                         setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token"))
                     }
                 }
         ).createMediaSource(MediaItem.fromUri(videoUrl))
+    }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
     val playerListener = remember(videoUrl) {
         object : Player.Listener {
             override fun onRenderedFirstFrame() {
+                hasRetriedAuth[0] = false
                 isVideoReady = true
                 isError = false
                 currentOnPlayingChange(true)
@@ -276,25 +298,28 @@ fun VideoPlayer(
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 var cause: Throwable? = error.cause
-                var isAuthHttpError = false
+                var isUnauthorized401 = false
                 while (cause != null) {
                     if (cause is HttpDataSource.InvalidResponseCodeException &&
-                        (cause.responseCode == 401 || cause.responseCode == 403)
+                        cause.responseCode == 401
                     ) {
-                        isAuthHttpError = true
+                        isUnauthorized401 = true
                         break
                     }
                     cause = cause.cause
                 }
 
                 val player = exoPlayerHolder[0]
-                if (isAuthHttpError &&
+                val failedToken = currentTokenHolder[0]
+                // Chỉ làm mới token khi thực sự gặp 401 trên host backend chính đã gắn Bearer token
+                // (403 là từ chối quyền / chữ ký hết hạn; host ngoài / presigned URL không mang JWT)
+                if (isUnauthorized401 &&
                     !hasRetriedAuth[0] &&
                     player != null &&
-                    !VideoFrameCache.isPresignedUrl(videoUrl)
+                    failedToken.isNotBlank() &&
+                    com.tenli.oneview.data.network.retrofit.HostResolver.shouldAttachAuthHeader(videoUrl)
                 ) {
                     hasRetriedAuth[0] = true
-                    val failedToken = currentTokenHolder[0]
                     val resumePos = player.currentPosition.coerceAtLeast(0L)
                     authRefreshJobHolder[0]?.cancel()
                     authRefreshJobHolder[0] = coroutineScope.launch {
@@ -305,7 +330,15 @@ fun VideoPlayer(
                         if (!newToken.isNullOrBlank() && activePlayer === player) {
                             currentTokenHolder[0] = newToken
                             activePlayer.setMediaSource(createAuthenticatedMediaSource(newToken), resumePos)
-                            activePlayer.prepare()
+                            val canPrepareNow = currentIsActive &&
+                                lifecycleOwner.lifecycle.currentState.isAtLeast(
+                                    androidx.lifecycle.Lifecycle.State.STARTED
+                                )
+                            if (canPrepareNow) {
+                                activePlayer.prepare()
+                            } else {
+                                savedResumePositionMs[0] = resumePos
+                            }
                         } else {
                             isError = true
                             isVideoReady = false
@@ -329,7 +362,7 @@ fun VideoPlayer(
         }
     }
 
-    val exoPlayer = remember(videoUrl) {
+    val exoPlayerResource = remember(videoUrl) {
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 2000,
@@ -340,10 +373,10 @@ fun VideoPlayer(
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(0, false)
             .build()
-        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
+        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(appContext)
             .setEnableDecoderFallback(true)
 
-        ExoPlayer.Builder(context, renderersFactory)
+        val player = ExoPlayer.Builder(appContext, renderersFactory)
             .setLoadControl(loadControl)
             .build()
             .apply {
@@ -357,20 +390,37 @@ fun VideoPlayer(
                 setPlaybackSpeed(playbackSpeed.coerceIn(0.25f, 8f))
                 volume = if (isMuted) 0f else 1f
                 addListener(playerListener)
-                val shouldStart = currentPlayWhenReady && currentIsActive
                 suppressPlayWhenReadyCallback[0] = true
                 try {
-                    this.playWhenReady = shouldStart
+                    this.playWhenReady = currentPlayWhenReady && currentIsActive
                 } finally {
                     suppressPlayWhenReadyCallback[0] = false
                 }
-                if (shouldStart) {
-                    prepare()
-                }
             }
-    }
 
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        VideoPlayerResource(
+            value = player,
+            onRelease = {
+                authRefreshJobHolder[0]?.cancel()
+                authRefreshJobHolder[0] = null
+                cancelZoomAnimation()
+                isActuallyPlaying = false
+                player.removeListener(playerListener)
+                val pv = playerViewHolder[0]
+                if (pv?.player === player) {
+                    pv.player = null
+                }
+                playerViewHolder[0] = null
+                if (exoPlayerHolder[0] === player) {
+                    exoPlayerHolder[0] = null
+                }
+                player.clearVideoSurface()
+                player.stop()
+                player.release()
+            }
+        )
+    }
+    val exoPlayer = exoPlayerResource.value
 
     androidx.compose.runtime.LaunchedEffect(exoPlayer, playbackSpeed) {
         exoPlayer.setPlaybackSpeed(playbackSpeed.coerceIn(0.25f, 8f))
@@ -451,24 +501,9 @@ fun VideoPlayer(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(exoPlayerResource) {
         onDispose {
-            authRefreshJobHolder[0]?.cancel()
-            authRefreshJobHolder[0] = null
-            cancelZoomAnimation()
-            isActuallyPlaying = false
-            exoPlayer.removeListener(playerListener)
-            val pv = playerViewHolder[0]
-            if (pv?.player === exoPlayer) {
-                pv.player = null
-            }
-            playerViewHolder[0] = null
-            if (exoPlayerHolder[0] === exoPlayer) {
-                exoPlayerHolder[0] = null
-            }
-            exoPlayer.clearVideoSurface()
-            exoPlayer.stop()
-            exoPlayer.release()
+            exoPlayerResource.releaseOnce()
         }
     }
 
@@ -668,6 +703,23 @@ fun VideoPlayer(
                 }
             )
     ) {
+        val hasFullscreenToggle = onFullscreenToggle != null
+        val fullscreenClickListener = remember(videoUrl, hasFullscreenToggle) {
+            if (!hasFullscreenToggle) {
+                null
+            } else {
+                PlayerView.FullscreenButtonClickListener { _ ->
+                    if (!suppressFullscreenCallback[0]) {
+                        val desiredFullscreen = !currentIsFullscreen
+                        syncFullscreenButtonState(playerViewHolder[0], desiredFullscreen)
+                        currentOnFullscreenToggle?.invoke()
+                    }
+                }
+            }
+        }
+        val boundFullscreenListenerHolder = remember(videoUrl) {
+            arrayOfNulls<PlayerView.FullscreenButtonClickListener>(1)
+        }
         val targetResizeMode = if (isOriginalRatio) {
             androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
         } else {
@@ -694,19 +746,10 @@ fun VideoPlayer(
                 if (!showControllerInitially) {
                     hideController()
                 }
-                if (currentOnFullscreenToggle != null) {
-                    setFullscreenButtonClickListener(
-                        PlayerView.FullscreenButtonClickListener { _ ->
-                            if (!suppressFullscreenCallback[0]) {
-                                val desiredFullscreen = !currentIsFullscreen
-                                syncFullscreenButtonState(this, desiredFullscreen)
-                                currentOnFullscreenToggle?.invoke()
-                            }
-                        }
-                    )
+                setFullscreenButtonClickListener(fullscreenClickListener)
+                boundFullscreenListenerHolder[0] = fullscreenClickListener
+                if (fullscreenClickListener != null) {
                     syncFullscreenButtonState(this, isFullscreen)
-                } else {
-                    setFullscreenButtonClickListener(null as PlayerView.FullscreenButtonClickListener?)
                 }
                 syncSurfaceZoom(this, zoomValuesHolder[0], zoomValuesHolder[1], zoomValuesHolder[2])
             }
@@ -726,19 +769,12 @@ fun VideoPlayer(
                 if (pv.resizeMode != targetResizeMode) {
                     pv.resizeMode = targetResizeMode
                 }
-                if (currentOnFullscreenToggle != null) {
-                    pv.setFullscreenButtonClickListener(
-                        PlayerView.FullscreenButtonClickListener { _ ->
-                            if (!suppressFullscreenCallback[0]) {
-                                val desiredFullscreen = !currentIsFullscreen
-                                syncFullscreenButtonState(pv, desiredFullscreen)
-                                currentOnFullscreenToggle?.invoke()
-                            }
-                        }
-                    )
-                    syncFullscreenButtonState(pv, isFullscreen)
-                } else {
-                    pv.setFullscreenButtonClickListener(null as PlayerView.FullscreenButtonClickListener?)
+                if (boundFullscreenListenerHolder[0] !== fullscreenClickListener) {
+                    pv.setFullscreenButtonClickListener(fullscreenClickListener)
+                    boundFullscreenListenerHolder[0] = fullscreenClickListener
+                    if (fullscreenClickListener != null) {
+                        syncFullscreenButtonState(pv, isFullscreen)
+                    }
                 }
             }
         }, onRelease = { view ->
@@ -747,6 +783,7 @@ fun VideoPlayer(
             if (playerViewHolder[0] === pv) {
                 playerViewHolder[0] = null
             }
+            boundFullscreenListenerHolder[0] = null
             pv?.setControllerVisibilityListener(null as PlayerView.ControllerVisibilityListener?)
             pv?.setFullscreenButtonClickListener(null as PlayerView.FullscreenButtonClickListener?)
             pv?.player = null
@@ -899,7 +936,15 @@ fun VideoPlayer(
                             suppressPlayWhenReadyCallback[0] = false
                         }
                         currentOnPlayWhenReadyChange(true)
-                        activePlayer.prepare()
+                        val canPrepareNow = currentIsActive &&
+                            lifecycleOwner.lifecycle.currentState.isAtLeast(
+                                androidx.lifecycle.Lifecycle.State.STARTED
+                            )
+                        if (canPrepareNow) {
+                            activePlayer.prepare()
+                        } else {
+                            savedResumePositionMs[0] = 0L
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxSize()

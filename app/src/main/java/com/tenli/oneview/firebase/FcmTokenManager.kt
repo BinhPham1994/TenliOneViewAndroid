@@ -388,17 +388,14 @@ object FcmTokenManager {
     suspend fun unregisterDevicePushToken(
         deleteLocalToken: Boolean = true,
         explicitDomain: String? = null,
-        explicitAccessToken: String? = null
+        explicitAccessToken: String? = null,
+        explicitTargetFcmToken: String? = null
     ) = withContext(Dispatchers.IO) {
         registerMutex.withLock {
             try {
                 val isExplicitLogoutCleanup = !explicitDomain.isNullOrBlank() || !explicitAccessToken.isNullOrBlank()
                 if (!isExplicitLogoutCleanup) {
                     UserSession.ensureRestored()
-                }
-                if (isExplicitLogoutCleanup && UserSession.accessToken.isNotEmpty()) {
-                    logWarn { "[HUỶ ĐĂNG KÝ FCM] Phiên đăng nhập mới đã hoạt động → bỏ qua dọn dẹp token của phiên cũ" }
-                    return@withLock
                 }
                 val entrySessionToken = UserSession.accessToken
 
@@ -409,31 +406,31 @@ object FcmTokenManager {
                     .trim()
 
                 val prefs = runCatching { GlobalData.preferences }.getOrNull()
-                val targetToken = prefs?.getString(PREF_REGISTERED_TOKEN, null)?.takeIf { it.isNotBlank() }
+                val targetToken = explicitTargetFcmToken?.takeIf { it.isNotBlank() }
+                    ?: prefs?.getString(PREF_REGISTERED_TOKEN, null)?.takeIf { it.isNotBlank() }
                     ?: prefs?.getString(PREF_LATEST_DEVICE_TOKEN, null)?.takeIf { it.isNotBlank() }
                     ?: awaitDefaultFcmToken()
 
-                // Xác minh chưa có phiên đăng nhập mới chiếm chỗ trước khi xoá PREF_REGISTERED_*
+                // Chỉ xóa cấu hình FCM cục bộ khi chưa có phiên mới thay thế, nhưng LUÔN gọi DELETE cho snapshot phiên cũ
+                // để tài khoản cũ không thể tiếp tục đẩy thông báo vào thiết bị khi tài khoản mới đã đăng nhập.
                 val canWipePrefs = if (isExplicitLogoutCleanup) {
                     UserSession.accessToken.isEmpty()
                 } else {
                     UserSession.accessToken.isEmpty() || UserSession.accessToken == entrySessionToken
                 }
-                if (!canWipePrefs) {
-                    logWarn { "[HUỶ ĐĂNG KÝ FCM] Phiên đăng nhập mới đã thay thế → giữ nguyên cấu hình FCM mới" }
-                    return@withLock
-                }
-
-                // Xoá cache đăng ký ngay lập tức để lần đăng nhập tiếp theo luôn đăng ký mới
-                prefs?.edit {
-                    remove(PREF_REGISTERED_TOKEN)
-                    remove(PREF_REGISTERED_USER)
-                    remove(PREF_REGISTERED_DOMAIN)
-                    remove(PREF_REGISTERED_SENDER)
-                    remove(PREF_REGISTERED_TIME)
-                    if (deleteLocalToken) {
-                        remove(PREF_LATEST_DEVICE_TOKEN)
+                if (canWipePrefs) {
+                    prefs?.edit {
+                        remove(PREF_REGISTERED_TOKEN)
+                        remove(PREF_REGISTERED_USER)
+                        remove(PREF_REGISTERED_DOMAIN)
+                        remove(PREF_REGISTERED_SENDER)
+                        remove(PREF_REGISTERED_TIME)
+                        if (deleteLocalToken) {
+                            remove(PREF_LATEST_DEVICE_TOKEN)
+                        }
                     }
+                } else {
+                    logWarn { "[HUỶ ĐĂNG KÝ FCM] Phiên mới đã hoạt động → giữ cấu hình FCM mới nhưng vẫn gọi DELETE token cho phiên cũ" }
                 }
 
                 if (!targetToken.isNullOrBlank() && effectiveAccessToken.isNotEmpty() && effectiveDomain.isNotEmpty()) {
@@ -538,8 +535,10 @@ object FcmTokenManager {
                             putString("appid", fid)
                         }
                         if (pkgInfo != null) {
-                            @Suppress("DEPRECATION")
-                            putString("app_ver", pkgInfo.versionCode.toString())
+                            putString(
+                                "app_ver",
+                                androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pkgInfo).toString()
+                            )
                             pkgInfo.versionName?.let { putString("app_ver_name", it) }
                         }
                     }

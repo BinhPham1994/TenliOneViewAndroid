@@ -192,16 +192,72 @@ internal fun CameraPlaybackTimelineContent(
     val spacing = MaterialTheme.spacing
     val isEn = rememberIsEnglish()
     val haptic = LocalHapticFeedback.current
+    val context = androidx.compose.ui.platform.LocalContext.current
 
-    val todayStartMs = remember { startOfLocalDay(System.currentTimeMillis()) }
+    // Cập nhật lại todayStartMs khi màn hình resume hoặc người dùng chuyển ngày (không bị kẹt sau 00:00 nửa đêm)
+    var todayStartMs by remember { mutableLongStateOf(startOfLocalDay(System.currentTimeMillis())) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val freshToday = startOfLocalDay(System.currentTimeMillis())
+                if (freshToday != todayStartMs) {
+                    todayStartMs = freshToday
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val selectedDateMs = uiState.playbackSelectedDateMs.takeIf { it > 0L } ?: todayStartMs
     val dayEndMs = remember(selectedDateMs) { endOfLocalDay(selectedDateMs) }
     val isToday = selectedDateMs == todayStartMs
 
+    // Xin quyền WRITE_EXTERNAL_STORAGE trên Android 8-9 (API < 29) ngay khi Bắt đầu ghi hình
+    // (đảm bảo tự động dừng ở 30 phút vẫn xuất file thành công) và giữ kiểm tra dự phòng lúc Dừng ghi.
+    val currentOnStartRecording by rememberUpdatedState(onStartRecording)
+    val currentOnStopRecording by rememberUpdatedState(onStopRecording)
+    var pendingStorageActionIsStart by remember { mutableStateOf<Boolean?>(null) }
+    val storagePermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val wasStart = pendingStorageActionIsStart
+        pendingStorageActionIsStart = null
+        if (granted) {
+            if (wasStart == true) currentOnStartRecording() else currentOnStopRecording()
+        } else {
+            com.tenli.oneview.ui.component.MobileTopPopupManager.warning(
+                if (isEn) "Storage permission is required to save video to Gallery"
+                else "Cần quyền bộ nhớ để lưu video vào Thư viện"
+            )
+        }
+    }
+    val runWithStoragePermissionIfNeeded: (isStart: Boolean, action: () -> Unit) -> Unit = { isStart, action ->
+        runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingStorageActionIsStart = isStart
+            storagePermLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            action()
+        }
+    }
+    val triggerStartRecordingWithPerm: () -> Unit = {
+        runWithStoragePermissionIfNeeded(true) { currentOnStartRecording() }
+    }
+    val triggerStopRecordingWithPerm: () -> Unit = {
+        runWithStoragePermissionIfNeeded(false) { currentOnStopRecording() }
+    }
+
     var showDatePicker by remember { mutableStateOf(false) }
     var visibleWindowMs by remember(selectedCamera.camera.id) { mutableLongStateOf(DEFAULT_VISIBLE_WINDOW_MS) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPreviewMs by remember { mutableLongStateOf(0L) }
+    val scrubPreviewMsState = remember { mutableLongStateOf(0L) }
 
     val clips = uiState.playbackTimelineClips
     val segments = uiState.playbackTimelineSegments
@@ -213,11 +269,12 @@ internal fun CameraPlaybackTimelineContent(
         clips.lastOrNull()?.startMs ?: minOf(dayEndMs, System.currentTimeMillis())
     }
 
-    // Khung giờ đang chọn: dùng derivedStateOf để chỉ recompose khi đổi GIỜ (0 recompose mỗi 250ms khi video đang chạy)
-    val activeHour by remember(selectedDateMs, dayEndMs, hourBuckets, isScrubbing, scrubPreviewMs, fallbackCursorMs) {
+    // Khung giờ đang chọn: đọc scrubPreviewMsState.longValue BÊN TRONG derivedStateOf để 0 recompose khi kéo tua trong cùng 1 giờ
+    val activeHour by remember(selectedDateMs, dayEndMs, hourBuckets, isScrubbing, fallbackCursorMs) {
         derivedStateOf {
-            val ms = if (isScrubbing && scrubPreviewMs > 0L) {
-                scrubPreviewMs
+            val preview = scrubPreviewMsState.longValue
+            val ms = if (isScrubbing && preview > 0L) {
+                preview
             } else {
                 liveCursorMsProvider().takeIf { it in selectedDateMs..dayEndMs } ?: fallbackCursorMs
             }
@@ -363,14 +420,8 @@ internal fun CameraPlaybackTimelineContent(
                                 recordingStartMs = uiState.playbackRecordingStartMs,
                                 liveRecordingEndMsProvider = liveRecordingEndMsProvider,
                                 isEn = isEn,
-                                onStartRecording = {
-                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                                    onStartRecording()
-                                },
-                                onStopRecording = {
-                                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                                    onStopRecording()
-                                },
+                                onStartRecording = triggerStartRecordingWithPerm,
+                                onStopRecording = triggerStopRecordingWithPerm,
                                 onCancelRecording = {
                                     runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                                     onCancelRecording()
@@ -396,7 +447,7 @@ internal fun CameraPlaybackTimelineContent(
                             isScrubbing = isScrubbing,
                             onScrubbingChange = { scrubbing, previewMs ->
                                 isScrubbing = scrubbing
-                                scrubPreviewMs = previewMs
+                                scrubPreviewMsState.longValue = previewMs
                             },
                             onVisibleWindowChange = { nextWindow ->
                                 visibleWindowMs = nextWindow.coerceIn(MIN_VISIBLE_WINDOW_MS, MAX_VISIBLE_WINDOW_MS)
@@ -872,6 +923,7 @@ private fun PlaybackTimelineRuler(
     val currentDayStartMs by rememberUpdatedState(dayStartMs)
     val currentDayEndMs by rememberUpdatedState(dayEndMs)
     val currentIsToday by rememberUpdatedState(isToday)
+    val currentIsScrubbing by rememberUpdatedState(isScrubbing)
     val currentVisibleWindowMs by rememberUpdatedState(visibleWindowMs)
     val currentLiveCursorProvider by rememberUpdatedState(liveCursorMsProvider)
     val currentOnScrubbingChange by rememberUpdatedState(onScrubbingChange)
@@ -883,6 +935,7 @@ private fun PlaybackTimelineRuler(
     var activeFlingToken by remember { mutableLongStateOf(0L) }
     var localScrubOffsetMs by remember(dayStartMs) { mutableLongStateOf(0L) }
     var isFlinging by remember(dayStartMs) { mutableStateOf(false) }
+    val tickLabelBuf = remember { CharArray(5).apply { this[2] = ':' } }
 
     val trackBgColor = if (colors.isDark) SurfaceSubtleDark else SurfaceVariant
     val emptyBarColor = colors.border
@@ -931,6 +984,7 @@ private fun PlaybackTimelineRuler(
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val wasActiveScrubOrFling = currentIsScrubbing || isFlinging
                     activeFlingToken += 1L
                     flingJob?.cancel()
                     flingJob = null
@@ -938,7 +992,7 @@ private fun PlaybackTimelineRuler(
 
                     val widthPx = size.width.toFloat().coerceAtLeast(1f)
                     val startCenterMs = clampTimeToDay(
-                        if ((isScrubbing || localScrubOffsetMs > 0L) && isScrubbing) localScrubOffsetMs else currentLiveCursorProvider()
+                        if (wasActiveScrubOrFling && localScrubOffsetMs > 0L) localScrubOffsetMs else currentLiveCursorProvider()
                     )
                     var workingCenterMs = startCenterMs
                     var lastHapticBucket = -1L
@@ -1043,7 +1097,7 @@ private fun PlaybackTimelineRuler(
                             runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                             currentOnScrubbingChange(false, tappedMs)
                             currentOnSeekCommit(tappedMs)
-                        } else if (isScrubbing) {
+                        } else if (wasActiveScrubOrFling) {
                             val finalMs = clampTimeToDay(startCenterMs)
                             currentOnScrubbingChange(false, finalMs)
                             currentOnSeekCommit(finalMs)
@@ -1194,8 +1248,12 @@ private fun PlaybackTimelineRuler(
                         val totalMinutes = (offsetMs / 60_000L).toInt()
                         val hh = totalMinutes / 60
                         val mm = totalMinutes % 60
-                        val label = String.format(Locale.US, "%02d:%02d", hh, mm)
-                        drawContext.canvas.nativeCanvas.drawText(label, x, labelBaselineY, labelPaint)
+                        // Ghi trực tiếp vào CharArray(5) đã cấp sẵn => 0 cấp phát String/Formatter mỗi frame 120Hz
+                        tickLabelBuf[0] = ('0'.code + (hh / 10)).toChar()
+                        tickLabelBuf[1] = ('0'.code + (hh % 10)).toChar()
+                        tickLabelBuf[3] = ('0'.code + (mm / 10)).toChar()
+                        tickLabelBuf[4] = ('0'.code + (mm % 10)).toChar()
+                        drawContext.canvas.nativeCanvas.drawText(tickLabelBuf, 0, 5, x, labelBaselineY, labelPaint)
                     }
                 }
                 offsetMs += minorStepMs

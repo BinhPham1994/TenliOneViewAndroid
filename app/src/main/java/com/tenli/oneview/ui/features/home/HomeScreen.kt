@@ -146,7 +146,7 @@ fun HomeScreen(
     listState: LazyListState = rememberLazyListState(),
     isTabActive: Boolean = true,
     onEventClick: (String) -> Unit = {},
-    onNavigateToEvents: (TimeFilter, Int?, String?) -> Unit = { _, _, _ -> },
+    onNavigateToEvents: (TimeFilter, Int?, String?, CustomTimeBounds?) -> Unit = { _, _, _, _ -> },
     onNavigateToMonitor: (CameraQuickFilter) -> Unit = {},
     onOpenCamera: (CameraModel) -> Unit = {},
     onHorizontalSwipeZoneChanged: (String, LayoutCoordinates?) -> Unit = { _, _ -> }
@@ -168,16 +168,20 @@ fun HomeScreen(
     }
 
     val currentSelectedFilter by rememberUpdatedState(uiState.selectedFilter)
+    val currentCustomBounds by rememberUpdatedState(
+        CustomTimeBounds(
+            dateStartMs = uiState.customDateStartMs,
+            dateEndMs = uiState.customDateEndMs,
+            rangeFromMs = uiState.customRangeFromMs,
+            rangeToMs = uiState.customRangeToMs
+        )
+    )
     val currentSelectedServiceId by rememberUpdatedState(uiState.selectedServiceId)
     val currentOnNavigateToEvents by rememberUpdatedState(onNavigateToEvents)
     val currentOnNavigateToMonitor by rememberUpdatedState(onNavigateToMonitor)
     val currentOnOpenCamera by rememberUpdatedState(onOpenCamera)
     val currentOnEventClick by rememberUpdatedState(onEventClick)
     val currentOnSwipeZoneChanged by rememberUpdatedState(onHorizontalSwipeZoneChanged)
-
-    LaunchedEffect(Unit) {
-        viewModel.syncViewModeFromPrefs()
-    }
 
     // Báo trạng thái đang cuộn cho ViewModel để tạm hoãn các cập nhật WebSocket nền giữa lúc ngón tay đang kéo/lướt
     LaunchedEffect(listState, viewModel) {
@@ -195,7 +199,14 @@ fun HomeScreen(
     }
 
     // Giữ lại LazyListState theo từng bài AI (tắt nestedPrefetch thừa để cuộn dọc chỉ dựng 2 thẻ hiển thị mỗi hàng)
-    val shelfListStates = remember(uiState.selectedFilter, uiState.selectedServiceId) {
+    val shelfListStates = remember(
+        uiState.selectedFilter,
+        uiState.selectedServiceId,
+        uiState.customDateStartMs,
+        uiState.customDateEndMs,
+        uiState.customRangeFromMs,
+        uiState.customRangeToMs
+    ) {
         HashMap<String, LazyListState>()
     }
 
@@ -272,7 +283,7 @@ fun HomeScreen(
     }
 
     val handleViewAllEvents: () -> Unit = remember {
-        { currentOnNavigateToEvents(currentSelectedFilter, currentSelectedServiceId, null) }
+        { currentOnNavigateToEvents(currentSelectedFilter, currentSelectedServiceId, null, currentCustomBounds) }
     }
     val handleViewFavoriteCameras: () -> Unit = remember {
         { currentOnNavigateToMonitor(CameraQuickFilter.FAVORITES) }
@@ -288,7 +299,8 @@ fun HomeScreen(
             currentOnNavigateToEvents(
                 currentSelectedFilter,
                 currentSelectedServiceId,
-                sensorType
+                sensorType,
+                currentCustomBounds
             )
         }
     }
@@ -314,17 +326,7 @@ fun HomeScreen(
                     icon = LucideIcons.ListFilter,
                     contentDescription = stringResource(id = R.string.filter_title),
                     hasActiveDot = hasActiveFilter,
-                    onClick = {
-                        when (uiState.selectedFilter) {
-                            TimeFilter.CUSTOM_DATE -> TimeFilter.setCustomDate(uiState.customDateStartMs)
-                            TimeFilter.CUSTOM_RANGE -> TimeFilter.setCustomRange(
-                                uiState.customRangeFromMs,
-                                uiState.customRangeToMs
-                            )
-                            else -> Unit
-                        }
-                        showFilterSheet = true
-                    }
+                    onClick = { showFilterSheet = true }
                 )
             }
         )
@@ -506,8 +508,18 @@ fun HomeScreen(
             showCamera = false,
             showEventType = false,
             selectedTimeFilter = uiState.selectedFilter,
-            onApply = { _, timeFilter, _, _ ->
-                viewModel.setTimeFilter(timeFilter)
+            customDateStartMs = uiState.customDateStartMs,
+            customDateEndMs = uiState.customDateEndMs,
+            customRangeFromMs = uiState.customRangeFromMs,
+            customRangeToMs = uiState.customRangeToMs,
+            onApplyWithCustomDates = { _, timeFilter, _, _, dateStartMs, dateEndMs, rangeFromMs, rangeToMs ->
+                viewModel.setTimeFilter(
+                    filter = timeFilter,
+                    customDateStartMs = dateStartMs,
+                    customDateEndMs = dateEndMs,
+                    customRangeFromMs = rangeFromMs,
+                    customRangeToMs = rangeToMs
+                )
             },
             onReset = viewModel::resetFilters,
             onDismiss = { showFilterSheet = false }
@@ -660,14 +672,15 @@ private fun HomeRecentEventsCarouselSection(
                         pageSpacing = spacing.space10,
                         beyondViewportPageCount = 0,
                         key = { idx ->
-                            val ev = events[idx]
-                            "${ev.serviceId}_${ev.id}_${ev.time}"
+                            events.getOrNull(idx)?.let { ev ->
+                                "${ev.serviceId}_${ev.id}_${ev.time}"
+                            } ?: "idx_$idx"
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(heroHeight)
                     ) { page ->
-                        val event = events[page]
+                        val event = events.getOrNull(page) ?: return@HorizontalPager
                         val cameraName = event.cameraUuidOrNull?.let { cameraMap[it] }.orEmpty()
                         val cardClick = remember(event, onEventClick) { { onEventClick(event) } }
                         MobileEventCard(
@@ -1445,102 +1458,4 @@ private fun formatGroupedCount(value: Long, isEn: Boolean): String {
         sb.append(raw[i])
     }
     return sb.toString()
-}
-
-fun findAllBoxes(event: EventData): List<List<Float>> {
-    val d = event.data ?: return emptyList()
-    val boxes = ArrayList<List<Float>>(8)
-
-    fun addBox(b: List<Double>?) {
-        if (b != null && b.size >= 4) {
-            boxes.add(b.map { it.toFloat() })
-        }
-    }
-
-    fun addFloatBox(b: List<Float>?) {
-        if (b != null && b.size >= 4) {
-            boxes.add(b)
-        }
-    }
-
-    addBox(d.box)
-    addBox(d.cropBox)
-    addBox(d.cropBoxSnake)
-    addBox(d.uniform?.cropBox)
-    addBox(d.face?.cropBox)
-    addBox(d.plate?.cropBox)
-    addFloatBox(AiTypeHelper.extractQrCropBox(event))
-    addFloatBox(AiTypeHelper.extractContainerCropBox(event))
-    addBox(d.attribute?.cropBox)
-    addBox(d.objectData?.cropBox)
-    d.boxes?.forEach { item -> addBox(item.box) }
-
-    return if (boxes.size <= 1) boxes else boxes.distinct()
-}
-
-fun getEventCropUrls(event: EventData): List<String> {
-    val d = event.data ?: return emptyList()
-    val containerId = d.containerId ?: d.containerIdSnake ?: "0"
-    val domain = UserSession.domain.trimEnd('/')
-    val serviceId = event.serviceId
-    val urls = ArrayList<String>(4)
-
-    fun addUrl(file: String?) {
-        val clean = file?.trim()
-        if (!clean.isNullOrEmpty() && clean != d.image) {
-            val resolved = when {
-                clean.startsWith("http://") || clean.startsWith("https://") -> clean
-                clean.startsWith("/") -> "$domain$clean"
-                else -> "$domain/Data/api/Data/Media/$serviceId/$containerId/$clean"
-            }
-            if (resolved !in urls) urls.add(resolved)
-        }
-    }
-
-    (d.plate?.deblurCropImage ?: d.plate?.cropImage)?.let(::addUrl)
-    AiTypeHelper.extractQrDeblurCropImage(event)?.let(::addUrl)
-    AiTypeHelper.extractQrCropImage(event)?.let(::addUrl)
-    AiTypeHelper.extractContainerCropImage(event)?.let(::addUrl)
-    if (urls.isEmpty()) {
-        addUrl(d.objectData?.cropImage)
-        addUrl(d.uniform?.cropImage)
-        val faceCrop = d.face?.cropImage ?: d.faceCrop ?: d.faceCropImageSnake ?: d.faceCropImage
-        if (faceCrop != null) {
-            addUrl(faceCrop)
-        } else {
-            val topCrop = d.cropImage ?: d.cropImageSnake
-            if (topCrop != d.image) {
-                addUrl(topCrop)
-            }
-        }
-        addUrl(d.attribute?.cropImage)
-    }
-    return urls
-}
-
-fun getEventImageUrl(event: EventData): String? {
-    val d = event.data ?: return null
-    val filename = (
-        d.image
-            ?: d.fullImage
-            ?: AiTypeHelper.extractContainerFullImage(event)
-            ?: AiTypeHelper.extractQrFullImage(event)
-            ?: d.cropImage
-            ?: d.cropImageSnake
-        )?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    if (filename.startsWith("http://") || filename.startsWith("https://")) return filename
-    val domain = UserSession.domain.trimEnd('/')
-    if (filename.startsWith("/")) return "$domain$filename"
-    val containerId = d.containerId ?: d.containerIdSnake ?: "0"
-    return "$domain/Data/api/Data/Media/${event.serviceId}/$containerId/$filename"
-}
-
-fun getEventVideoUrl(event: EventData): String? {
-    val d = event.data ?: return null
-    val filename = (d.video ?: d.videoUrl ?: d.focusVideo)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    if (filename.startsWith("http://") || filename.startsWith("https://")) return filename
-    val domain = UserSession.domain.trimEnd('/')
-    if (filename.startsWith("/")) return "$domain$filename"
-    val containerId = d.containerId ?: d.containerIdSnake ?: "0"
-    return "$domain/Data/api/Data/Media/${event.serviceId}/$containerId/$filename"
 }

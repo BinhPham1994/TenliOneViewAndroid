@@ -950,9 +950,12 @@ private fun <T> LiquidGlassBottomNavigation(
             // Unified pixel Animatable matching MobileLayout.vue:
             // transition: transform 0.32s cubic-bezier(0.18, 0.9, 0.3, 1)
             val indicatorLeftAnim = remember { Animatable(selectedIndex * tabWidthPx) }
+            val settleJobHolder = remember { arrayOfNulls<Job>(1) }
 
             LaunchedEffect(selectedIndex, tabWidthPx) {
                 if (!isDraggingNav && tabWidthPx > 0f) {
+                    settleJobHolder[0]?.cancel()
+                    settleJobHolder[0] = null
                     val pendingDrag = activeDragLeftPx
                     if (!pendingDrag.isNaN()) {
                         indicatorLeftAnim.snapTo(pendingDrag)
@@ -1010,11 +1013,10 @@ private fun <T> LiquidGlassBottomNavigation(
                     .graphicsLayer()
                     .pointerInput(tabWidthPx, items.size) {
                         var rawDragLeftPx = 0f
-                        var settleJob: Job? = null
                         detectHorizontalDragGestures(
                             onDragStart = { startOffset ->
-                                settleJob?.cancel()
-                                settleJob = null
+                                settleJobHolder[0]?.cancel()
+                                settleJobHolder[0] = null
                                 isDraggingNav = true
                                 val initialLeft = startOffset.x - tabWidthPx / 2f
                                 rawDragLeftPx = initialLeft
@@ -1054,8 +1056,8 @@ private fun <T> LiquidGlassBottomNavigation(
                                 } else {
                                     selectedIndexState
                                 }
-                                settleJob?.cancel()
-                                settleJob = scope.launch {
+                                settleJobHolder[0]?.cancel()
+                                settleJobHolder[0] = scope.launch {
                                     if (!finalDragLeft.isNaN()) {
                                         indicatorLeftAnim.snapTo(finalDragLeft)
                                     }
@@ -1075,8 +1077,8 @@ private fun <T> LiquidGlassBottomNavigation(
                                 val finalDragLeft = activeDragLeftPx
                                 isDraggingNav = false
                                 dragHoverIndex = null
-                                settleJob?.cancel()
-                                settleJob = scope.launch {
+                                settleJobHolder[0]?.cancel()
+                                settleJobHolder[0] = scope.launch {
                                     if (!finalDragLeft.isNaN()) {
                                         indicatorLeftAnim.snapTo(finalDragLeft)
                                     }

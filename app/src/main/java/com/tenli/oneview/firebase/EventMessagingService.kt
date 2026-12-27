@@ -221,16 +221,55 @@ class EventMessagingService : FirebaseMessagingService() {
             return
         }
 
+        var cameraScopeUnverified = false
         if (pushCameraUuid.isNotEmpty() && UserPermissionManager.isCustomCameraPermission()) {
-            val cachedCameras = EventCacheManager.getCamerasInMemory()
+            var cachedCameras = EventCacheManager.getCamerasInMemory()
+            if (cachedCameras.isEmpty()) {
+                // Cold-start FCM: RAM cache trống → nạp danh sách camera từ disk cache để không bỏ lọt kiểm tra quyền
+                cachedCameras = runCatching {
+                    runBlocking(Dispatchers.IO) {
+                        com.tenli.oneview.data.local.MonitorCacheManager.getMonitorData(applicationContext)?.cameraList
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: EventCacheManager.getEventData(
+                                applicationContext,
+                                com.tenli.oneview.ui.features.home.TimeFilter.TODAY,
+                                null,
+                                null
+                            )?.cameraList
+                    }
+                }.getOrNull().orEmpty()
+            }
+            if (cachedCameras.isEmpty()) {
+                val allowedList = UserPermissionManager.permissionState.value.permissions?.cameras?.list
+                if (allowedList.isNullOrEmpty()) {
+                    // User custom-camera không được cấp camera nào -> fail-closed
+                    return
+                }
+                cachedCameras = runCatching {
+                    runBlocking(Dispatchers.IO) {
+                        kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                            com.tenli.oneview.data.network.ApiProvider.vmsApi.getCameraList().body()
+                        }.orEmpty()
+                    }
+                }.getOrNull().orEmpty()
+            }
             if (cachedCameras.isNotEmpty()) {
                 val allowedUuids = UserPermissionManager.buildAllowedCameraUuids(cachedCameras)
-                if (allowedUuids != null && !allowedUuids.contains(pushCameraUuid.lowercase())) {
+                // FCM đôi khi chỉ gửi id số của camera -> quy đổi sang UUID trước khi so khớp quyền
+                val normalizedPushUuid = pushCameraUuid.toIntOrNull()?.let { numericId ->
+                    cachedCameras.firstOrNull { it.id == numericId || it.cameraId == numericId }
+                        ?.extra?.uuid?.trim()?.lowercase()
+                } ?: pushCameraUuid.lowercase()
+                if (allowedUuids != null && !allowedUuids.contains(normalizedPushUuid)) {
                     if (BuildConfig.DEBUG) {
                         Log.i(FcmTokenManager.LOG_TAG, "[BỎ QUA NOTIFY] Camera '$pushCameraUuid' không nằm trong quyền của user")
                     }
                     return
                 }
+            } else {
+                // Không thể xác minh danh sách camera (backend chậm / cài mới): KHÔNG bỏ lỡ cảnh báo (kể cả cuộc gọi khẩn),
+                // nhưng ẩn ảnh và tên camera để không lộ hình ảnh của camera có thể nằm ngoài quyền.
+                cameraScopeUnverified = true
             }
         }
 
@@ -255,7 +294,8 @@ class EventMessagingService : FirebaseMessagingService() {
             if (eventType.isNotEmpty()) AiTypeHelper.getTypeName(eventType) else getString(R.string.notif_default_title)
         }
         val body = rawBody
-        val imageUrl = resolveNotificationImageUrl(rawImageUrl)
+        val imageUrl = if (cameraScopeUnverified) null else resolveNotificationImageUrl(rawImageUrl)
+        if (cameraScopeUnverified) cameraName = ""
         val effectiveEventTime = rawEventTime
             ?: if (remoteMessage.sentTime > 0L) remoteMessage.sentTime.toDouble() else System.currentTimeMillis().toDouble()
 

@@ -76,7 +76,7 @@ object PermissionUtils {
      * Trả về true = Đã sẵn sàng chạy ngầm.
      */
     fun isIgnoringBattery(context: Context): Boolean {
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val powerManager = context.getSystemService(PowerManager::class.java) ?: return false
         return powerManager.isIgnoringBatteryOptimizations(context.packageName)
     }
 

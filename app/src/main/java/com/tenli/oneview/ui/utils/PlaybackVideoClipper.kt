@@ -307,14 +307,11 @@ object PlaybackVideoClipper {
                         val sampleFlags = extractor.sampleFlags
                         val isSync = (sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
 
-                        // Đảm bảo đoạn đầu luôn bắt đầu từ một keyframe hợp lệ
+                        // Đảm bảo MỌI đoạn (kể cả đoạn thứ 2 trở đi) đều bắt đầu từ một keyframe hợp lệ
+                        // để không tạo macroblock rác và không gán nhầm cờ KEY_FRAME cho P/B-frame.
                         if (segBaseUs < 0L) {
-                            if (startUs != null && !isSync && samplePtsUs < startUs) {
-                                extractor.advance()
-                                continue
-                            }
-                            if (writtenVideoSamples == 0 && !isSync) {
-                                extractor.advance()
+                            if (!isSync) {
+                                if (!extractor.advance()) break
                                 continue
                             }
                             segBaseUs = samplePtsUs
@@ -337,7 +334,10 @@ object PlaybackVideoClipper {
                         }
 
                         var outPtsUs = runningOffsetUs + relPtsUs
-                        if (outPtsUs == lastWrittenVideoPtsUs) {
+                        if (segVideoCount == 0 && lastWrittenVideoPtsUs != Long.MIN_VALUE && outPtsUs <= lastWrittenVideoPtsUs) {
+                            runningOffsetUs = lastWrittenVideoPtsUs + estimatedFrameDurUs
+                            outPtsUs = runningOffsetUs + relPtsUs
+                        } else if (outPtsUs == lastWrittenVideoPtsUs) {
                             outPtsUs += 1L
                         }
                         lastWrittenVideoPtsUs = outPtsUs
@@ -345,7 +345,7 @@ object PlaybackVideoClipper {
                         bufferInfo.offset = 0
                         bufferInfo.size = sampleSize
                         bufferInfo.presentationTimeUs = outPtsUs
-                        bufferInfo.flags = if (isSync || segVideoCount == 0) {
+                        bufferInfo.flags = if (isSync) {
                             MediaCodec.BUFFER_FLAG_KEY_FRAME
                         } else {
                             0
@@ -367,8 +367,11 @@ object PlaybackVideoClipper {
 
                     // 2. Trích và ghi track Audio tương ứng cùng mốc [segBaseUs .. segBaseUs + segDurationUs]
                     if (includeAudioForSeg) {
-                        val audioMinUs = (segBaseUs - 40_000L).coerceAtLeast(0L)
-                        val audioMaxUs = segBaseUs + segDurationUs + 40_000L
+                        val isFirstAudioSeg = lastWrittenAudioPtsUs == Long.MIN_VALUE
+                        // Đoạn đầu cho phép pre-roll 40ms; các đoạn nối tiếp siết chặt [segBaseUs, segBaseUs + segDurationUs)
+                        // và bỏ qua frame trùng/lấn PTS thay vì nén sát +1µs gây tiếng "tách" ở điểm nối
+                        val audioMinUs = if (isFirstAudioSeg) (segBaseUs - 40_000L).coerceAtLeast(0L) else segBaseUs
+                        val audioMaxUs = segBaseUs + segDurationUs
                         extractor.selectTrack(srcAudioTrack)
                         extractor.seekTo(audioMinUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
@@ -382,11 +385,12 @@ object PlaybackVideoClipper {
                                 if (!extractor.advance()) break
                                 continue
                             }
-                            if (samplePtsUs > audioMaxUs) break
+                            if (samplePtsUs >= audioMaxUs) break
 
-                            var outPtsUs = runningOffsetUs + (samplePtsUs - segBaseUs).coerceAtLeast(0L)
+                            val outPtsUs = runningOffsetUs + (samplePtsUs - segBaseUs).coerceAtLeast(0L)
                             if (outPtsUs <= lastWrittenAudioPtsUs) {
-                                outPtsUs = lastWrittenAudioPtsUs + 1L
+                                if (!extractor.advance()) break
+                                continue
                             }
                             lastWrittenAudioPtsUs = outPtsUs
 
@@ -405,7 +409,10 @@ object PlaybackVideoClipper {
                         extractor.unselectTrack(srcAudioTrack)
                     }
 
-                    runningOffsetUs += segDurationUs
+                    runningOffsetUs = maxOf(
+                        runningOffsetUs + segDurationUs,
+                        if (lastWrittenVideoPtsUs != Long.MIN_VALUE) lastWrittenVideoPtsUs + estimatedFrameDurUs else 0L
+                    )
                 } finally {
                     runCatching { extractor.release() }
                 }

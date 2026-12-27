@@ -215,6 +215,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(uiState.destination) {
+                    if (uiState.destination is SplashDestination.Login && pendingEventNav != null) {
+                        pendingEventNav = null
+                        intent.clearEventIdExtras()
+                    }
+                }
+
                 Box(modifier = Modifier.fillMaxSize()) {
                     when (uiState.destination) {
                         is SplashDestination.Login -> {
@@ -230,8 +237,16 @@ class MainActivity : ComponentActivity() {
                         }
 
                         is SplashDestination.Main -> {
+                            val sessionStore = remember(splashViewModel) {
+                                splashViewModel.getOrCreateSessionViewModelStore()
+                            }
                             AppNavigation(
-                                onLogoutRequest = splashViewModel::logout,
+                                onLogoutRequest = {
+                                    pendingEventNav = null
+                                    intent.clearEventIdExtras()
+                                    splashViewModel.logout()
+                                },
+                                sessionViewModelStore = sessionStore,
                                 pendingEventNav = pendingEventNav,
                                 onEventNavConsumed = {
                                     pendingEventNav = null

@@ -57,7 +57,8 @@ class MainViewModel(
             MainUiState(
                 accountName = resolveAccountName(),
                 canAccessEvents = perm.canAccessEvents,
-                canAccessLiveStream = perm.canAccessLiveStream
+                canAccessLiveStream = perm.canAccessLiveStream,
+                aiProductCatalog = buildAiProductCatalog()
             )
         }
     )
@@ -78,6 +79,8 @@ class MainViewModel(
     private var pushToggleJob: Job? = null
     private var aiModuleSaveJob: Job? = null
     private var passwordChangeJob: Job? = null
+    private val pendingAiOverridesLock = Any()
+    private val pendingAiModuleOverrides = LinkedHashMap<String, Pair<Boolean, AiAlarmMode>>()
 
     @Volatile
     private var isAppInForeground: Boolean = true
@@ -183,7 +186,8 @@ class MainViewModel(
                     it.copy(
                         accountName = resolveAccountName(),
                         canAccessEvents = permState.canAccessEvents,
-                        canAccessLiveStream = permState.canAccessLiveStream
+                        canAccessLiveStream = permState.canAccessLiveStream,
+                        aiProductCatalog = buildAiProductCatalog()
                     )
                 }
                 if (permState.version != lastPermVersion) {
@@ -560,9 +564,11 @@ class MainViewModel(
     fun setPushNotificationsEnabled(enabled: Boolean, hasOsPermission: Boolean) {
         notificationLoadJob?.cancel()
         aiModuleSaveJob?.cancel()
+        // Lần lưu bài AI đang chờ bị huỷ -> bỏ hàng đợi override để không bị áp lại ở lần bật/tắt sau
+        synchronized(pendingAiOverridesLock) { pendingAiModuleOverrides.clear() }
         pushToggleJob?.cancel()
 
-        val previousSettings = lastServerConfirmedSettings ?: cachedNotificationSettings
+        val previousSettings = lastServerConfirmedSettings
         val previousEnabled = lastServerConfirmedSettings?.global?.enabled ?: _notificationConfigState.value.pushEnabled
         val previousModules = _notificationConfigState.value.aiModules
 
@@ -715,17 +721,27 @@ class MainViewModel(
         val previousSettings = cachedNotificationSettings
         val currentPushEnabled = _notificationConfigState.value.pushEnabled
 
+        // Lưu tích lũy các thay đổi đang chờ gửi để bấm nhanh nhiều bài AI liên tiếp không bao giờ làm rơi thay đổi trước đó
+        val queuedSnapshot: Map<String, Pair<Boolean, AiAlarmMode>> = synchronized(pendingAiOverridesLock) {
+            pendingAiModuleOverrides[module.key] = enabled to alarmMode
+            LinkedHashMap(pendingAiModuleOverrides)
+        }
+
         val immediateOptimisticModel = if (previousSettings != null) {
             val baseGlobal = previousSettings.global ?: UserNotificationGlobalSetting(enabled = currentPushEnabled)
-            val updatedOverrides = AiTypeHelper.applyModuleOverrideToJson(
-                baseOverrides = previousSettings.overrides,
-                module = module,
-                enabled = enabled,
-                alarmMode = alarmMode.apiValue
-            )
+            var mergedOverrides = previousSettings.overrides
+            for ((k, cfg) in queuedSnapshot) {
+                val targetMod = AiTypeHelper.findModuleByKey(k) ?: continue
+                mergedOverrides = AiTypeHelper.applyModuleOverrideToJson(
+                    baseOverrides = mergedOverrides,
+                    module = targetMod,
+                    enabled = cfg.first,
+                    alarmMode = cfg.second.apiValue
+                )
+            }
             previousSettings.copy(
                 global = baseGlobal,
-                overrides = updatedOverrides
+                overrides = mergedOverrides
             ).also { cachedNotificationSettings = it }
         } else {
             null
@@ -736,7 +752,8 @@ class MainViewModel(
             buildAiModuleConfigs(immediateOptimisticModel)
         } else {
             previousModules.map { item ->
-                if (item.moduleKey == module.key) item.copy(enabled = enabled, alarmMode = alarmMode) else item
+                val pending = queuedSnapshot[item.moduleKey]
+                if (pending != null) item.copy(enabled = pending.first, alarmMode = pending.second) else item
             }
         }
         _notificationConfigState.update { state ->
@@ -747,22 +764,30 @@ class MainViewModel(
         aiModuleSaveJob?.cancel()
         aiModuleSaveJob = viewModelScope.launch {
             val saveFailedMsg = localized("Failed to save notification settings", "Không thể lưu cấu hình thông báo")
-            var fallbackRollbackSettings = previousSettings
+            var fallbackRollbackSettings = lastServerConfirmedSettings ?: previousSettings
             try {
                 val modelToSave = immediateOptimisticModel ?: run {
                     val diskSettings = loadCachedNotificationSettingsFromPrefs()
-                    fallbackRollbackSettings = diskSettings
+                        ?: fetchServerNotificationSettingsQuietly()
+                    if (fallbackRollbackSettings == null) {
+                        fallbackRollbackSettings = diskSettings
+                    }
                     val baseGlobal = diskSettings?.global ?: UserNotificationGlobalSetting(enabled = currentPushEnabled)
-                    val updatedOverrides = AiTypeHelper.applyModuleOverrideToJson(
-                        baseOverrides = diskSettings?.overrides,
-                        module = module,
-                        enabled = enabled,
-                        alarmMode = alarmMode.apiValue
-                    )
+                    var mergedOverrides = diskSettings?.overrides
+                    val latestQueued = synchronized(pendingAiOverridesLock) { LinkedHashMap(pendingAiModuleOverrides) }
+                    for ((k, cfg) in latestQueued) {
+                        val targetMod = AiTypeHelper.findModuleByKey(k) ?: continue
+                        mergedOverrides = AiTypeHelper.applyModuleOverrideToJson(
+                            baseOverrides = mergedOverrides,
+                            module = targetMod,
+                            enabled = cfg.first,
+                            alarmMode = cfg.second.apiValue
+                        )
+                    }
                     if (diskSettings != null) {
-                        diskSettings.copy(global = baseGlobal, overrides = updatedOverrides)
+                        diskSettings.copy(global = baseGlobal, overrides = mergedOverrides)
                     } else {
-                        UserNotificationSettingsModel(global = baseGlobal, overrides = updatedOverrides)
+                        UserNotificationSettingsModel(global = baseGlobal, overrides = mergedOverrides)
                     }
                 }
 
@@ -777,12 +802,14 @@ class MainViewModel(
                     authRepository.updateUserNotificationSettings(modelToSave)
                 }
                 if (resp.isSuccessful) {
+                    synchronized(pendingAiOverridesLock) { pendingAiModuleOverrides.clear() }
                     lastServerConfirmedSettings = modelToSave
                     logInfo {
                         "✅ [LƯU CẤU HÌNH BÀI AI THÀNH CÔNG] module=${module.key}, enabled=$enabled, alarmMode=${alarmMode.apiValue} -> HTTP ${resp.code()}"
                     }
                     // Lưu ý: Không ghi đè cachedNotificationSettings bằng resp.body() vì API PUT trả về object không chứa overrides.event_types
                 } else {
+                    synchronized(pendingAiOverridesLock) { pendingAiModuleOverrides.clear() }
                     withContext(Dispatchers.IO) {
                         logError {
                             val errBody = runCatching { resp.errorBody()?.string() }.getOrNull()
@@ -802,6 +829,7 @@ class MainViewModel(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                synchronized(pendingAiOverridesLock) { pendingAiModuleOverrides.clear() }
                 logError(e) {
                     "❌ [EXCEPTION LƯU CẤU HÌNH BÀI AI] module=${module.key} -> ${e.javaClass.simpleName}: ${e.message}"
                 }
@@ -950,14 +978,25 @@ class MainViewModel(
                     )
                     _passwordChangeState.update { it.copy(isSubmitting = false, isSuccess = true) }
                 } else {
+                    val code = resp.code()
+                    val error = if (code == 400 || code == 401 || code == 403) {
+                        PasswordChangeError.WrongCurrentPassword(code)
+                    } else {
+                        PasswordChangeError.Unexpected(
+                            BackendHttpException(code).toUserFriendlyMessage(isEnglish)
+                        )
+                    }
                     _passwordChangeState.update {
-                        it.copy(isSubmitting = false, error = PasswordChangeError.WrongCurrentPassword(resp.code()))
+                        it.copy(isSubmitting = false, error = error)
                     }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 _passwordChangeState.update {
-                    it.copy(isSubmitting = false, error = PasswordChangeError.Unexpected(e.message))
+                    it.copy(
+                        isSubmitting = false,
+                        error = PasswordChangeError.Unexpected(e.toUserFriendlyMessage(isEnglish))
+                    )
                 }
             }
         }

@@ -126,10 +126,27 @@ fun QrScannerModal(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasRequestedPermissionOnce by remember { mutableStateOf(false) }
+
+    // Khi quay lại từ Cài đặt hệ thống sau khi cấp quyền Camera, tự cập nhật trạng thái ngay
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasCameraPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        hasRequestedPermissionOnce = true
         hasCameraPermission = granted
     }
 
@@ -164,9 +181,8 @@ fun QrScannerModal(
         ) {
             if (hasCameraPermission) {
                 CameraQrPreview(
-                    onQrCodeRawDetected = { rawValue ->
+                    onQrCodeEvaluated = { verifiedDomain ->
                         if (hasScannedValid) return@CameraQrPreview
-                        val verifiedDomain = OneViewQrValidator.extractVerifiedDomain(rawValue)
                         if (verifiedDomain != null) {
                             hasScannedValid = true
                             onValidDomainScanned(verifiedDomain)
@@ -189,7 +205,20 @@ fun QrScannerModal(
             } else {
                 PermissionRequiredContent(
                     isVietnamese = isVietnamese,
-                    onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                    onRequestPermission = {
+                        val activity = context as? android.app.Activity
+                        val permanentlyDenied = hasRequestedPermissionOnce &&
+                            activity != null &&
+                            !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
+                                activity,
+                                Manifest.permission.CAMERA
+                            )
+                        if (permanentlyDenied) {
+                            com.tenli.oneview.ui.utils.PermissionUtils.openAppDetailsSettings(context)
+                        } else {
+                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
                     onClose = onDismiss
                 )
             }
@@ -200,13 +229,13 @@ fun QrScannerModal(
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 private fun CameraQrPreview(
-    onQrCodeRawDetected: (String) -> Unit,
+    onQrCodeEvaluated: (verifiedDomain: String?) -> Unit,
     isVietnamese: Boolean,
     invalidQrMessage: String?,
     onClose: () -> Unit
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
-    val currentOnQrDetected by rememberUpdatedState(onQrCodeRawDetected)
+    val currentOnQrEvaluated by rememberUpdatedState(onQrCodeEvaluated)
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val isDisposed = remember { booleanArrayOf(false) }
@@ -217,6 +246,23 @@ private fun CameraQrPreview(
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var isTorchOn by remember { mutableStateOf(false) }
     var currentZoomRatio by remember { mutableFloatStateOf(1.5f) }
+    var cameraBindError by remember { mutableStateOf<String?>(null) }
+
+    // Quan sát torchState thật từ phần cứng để nút đèn pin không lệch trạng thái khi app ra nền rồi quay lại
+    DisposableEffect(cameraRef, lifecycleOwner) {
+        val cam = cameraRef
+        if (cam == null) {
+            onDispose { }
+        } else {
+            val observer = androidx.lifecycle.Observer<Int> { state ->
+                isTorchOn = state == androidx.camera.core.TorchState.ON
+            }
+            cam.cameraInfo.torchState.observe(lifecycleOwner, observer)
+            onDispose {
+                cam.cameraInfo.torchState.removeObserver(observer)
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -357,9 +403,11 @@ private fun CameraQrPreview(
                         }
 
                     val qrAnalyzer = ZxingQrCodeAnalyzer { qrText ->
+                        // Xác thực chữ ký HMAC-SHA256 / Base64 / JSON trên luồng cameraExecutor nền, không chặn Main thread
+                        val verifiedDomain = OneViewQrValidator.extractVerifiedDomain(qrText)
                         mainHandler.post {
                             if (!isDisposed[0]) {
-                                currentOnQrDetected(qrText)
+                                currentOnQrEvaluated(verifiedDomain)
                             }
                         }
                     }
@@ -393,8 +441,13 @@ private fun CameraQrPreview(
                         }
                         boundCamera.cameraControl.setZoomRatio(targetZoom)
                         currentZoomRatio = targetZoom
+                        cameraBindError = null
                     } catch (_: Exception) {
-                        // Ignore camera bind failure on unsupported emulators
+                        cameraBindError = if (isVietnamese) {
+                            "Không thể khởi động camera. Vui lòng thử lại hoặc nhập domain thủ công."
+                        } else {
+                            "Unable to start camera. Please retry or enter the domain manually."
+                        }
                     }
                 }, ContextCompat.getMainExecutor(ctx))
 
@@ -404,6 +457,20 @@ private fun CameraQrPreview(
 
         // Viewfinder Overlay
         ScannerViewfinderOverlay()
+
+        if (cameraBindError != null) {
+            Text(
+                text = cameraBindError!!,
+                color = Color.White,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 32.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            )
+        }
 
         // Top Bar
         Row(

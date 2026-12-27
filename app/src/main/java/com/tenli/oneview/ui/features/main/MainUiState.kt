@@ -3,12 +3,24 @@ package com.tenli.oneview.ui.features.main
 import androidx.compose.runtime.Immutable
 
 @Immutable
+data class AiProductShowcaseItem(
+    val key: String,
+    val sensorType: String,
+    val labelVi: String,
+    val labelEn: String,
+    val descVi: String,
+    val descEn: String,
+    val enabled: Boolean
+)
+
+@Immutable
 data class MainUiState(
     val currentTab: MainTab = MainTab.Home,
     val isOffline: Boolean = false,
     val accountName: String = "",
     val canAccessEvents: Boolean = true,
-    val canAccessLiveStream: Boolean = true
+    val canAccessLiveStream: Boolean = true,
+    val aiProductCatalog: List<AiProductShowcaseItem> = emptyList()
 )
 
 enum class MainTab(val route: String) {

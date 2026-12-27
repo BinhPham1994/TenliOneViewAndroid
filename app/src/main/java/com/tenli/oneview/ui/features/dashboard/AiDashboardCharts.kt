@@ -1158,9 +1158,14 @@ internal fun DashboardChartEmptyPlaceholder(
     }
 }
 
-private fun formatCompactAxisTick(value: Int): String = when {
-    value >= 1_000_000 -> "${value / 1_000_000}M"
+internal fun formatCompactAxisTick(value: Int): String = when {
+    value >= 10_000_000 -> "${value / 1_000_000}M"
+    value >= 1_000_000 -> String.format(Locale.US, "%.1fM", value / 1_000_000f)
+        .removeSuffix(".0M")
+        .let { if (it.endsWith("M")) it else "${it}M" }
     value >= 10_000 -> "${value / 1_000}k"
-    value >= 1_000 -> String.format("%.1fk", value / 1000f).removeSuffix(".0k").let { if (it.endsWith("k")) it else "${it}k" }
+    value >= 1_000 -> String.format(Locale.US, "%.1fk", value / 1000f)
+        .removeSuffix(".0k")
+        .let { if (it.endsWith("k")) it else "${it}k" }
     else -> value.toString()
 }

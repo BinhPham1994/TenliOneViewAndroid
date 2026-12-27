@@ -35,8 +35,8 @@ suspend inline fun <T> safeApiCall(crossinline block: suspend () -> Response<T>)
         }
     } catch (e: CancellationException) {
         throw e
-    } catch (t: Throwable) {
-        Result.failure(t)
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 }
 
