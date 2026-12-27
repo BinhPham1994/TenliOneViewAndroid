@@ -3,6 +3,7 @@ package com.tenli.oneview.ui.features.dashboard
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import com.tenli.oneview.model.network.BsProfileGroupModel
+import com.tenli.oneview.model.network.BsProfileModel
 import com.tenli.oneview.model.network.EventProfileGroupCountModel
 import com.tenli.oneview.model.network.UniformCountByLabelModel
 import com.tenli.oneview.model.network.VehicleCountByPrefixModel
@@ -10,11 +11,6 @@ import com.tenli.oneview.model.network.VehicleQuickCountModel
 import com.tenli.oneview.model.network.VmsCountOverviewModel
 import com.tenli.oneview.model.network.VmsEventCountByCameraModel
 import com.tenli.oneview.model.network.VmsEventStatisticalOverTimeModel
-import com.tenli.oneview.ui.theme.ErrorRed
-import com.tenli.oneview.ui.theme.InfoSkyDeep
-import com.tenli.oneview.ui.theme.OrangeDeep
-import com.tenli.oneview.ui.theme.PurpleAccent
-import com.tenli.oneview.ui.theme.SuccessGreen
 import com.tenli.oneview.ui.utils.AiTypeHelper
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -44,7 +40,18 @@ data class DashboardBarEntry(
     val secondaryValue: Long = 0L,
     val color: Color,
     val secondaryColor: Color = Color.Unspecified,
-    val clickableCameraUuid: String? = null
+    val clickableCameraUuid: String? = null,
+    val labelEn: String = label
+)
+
+@Immutable
+data class DashboardGroupRecognitionEntry(
+    val id: String,
+    val name: String,
+    val color: Color,
+    val total: Int,
+    val identified: Int,
+    val unidentified: Int
 )
 
 @Immutable
@@ -55,9 +62,16 @@ data class VehicleBreakdownCounts(
     val motorbikes: Long
 )
 
+@Immutable
+data class UniformKpiCounts(
+    val total: Long,
+    val noUniform: Long,
+    val noMask: Long
+)
+
 /**
  * Tiện ích xử lý dữ liệu thống kê & biểu đồ cho màn Hình Điều hành (AI Dashboard),
- * bám sát 100% logic của `useTimeRange.ts`, `useAiDashboard.ts`, `lprUtils.ts` trong `tenli-oneview`.
+ * bám sát 100% logic của `useTimeRange.ts`, `useAiDashboard.ts`, `vehicleEvent.ts`, `lprUtils.ts` trong `tenli-oneview`.
  */
 object AiDashboardDataUtils {
 
@@ -77,6 +91,83 @@ object AiDashboardDataUtils {
         "motobike",
         "person-motobike"
     )
+
+    internal data class VehicleObjectDefinition(
+        val labelId: Int,
+        val key: String,
+        val labelVi: String,
+        val labelEn: String,
+        val color: Color
+    )
+
+    /** Bảng định nghĩa loại phương tiện đồng bộ 100% với `VEHICLE_OBJECT_DEFINITIONS` trong `tenli-oneview/src/utils/vehicleEvent.ts` */
+    private val VEHICLE_OBJECT_DEFINITIONS: List<VehicleObjectDefinition> = listOf(
+        VehicleObjectDefinition(1, "bicycle", "Xe đạp", "Bicycle", Color(0xFF15803D)),
+        VehicleObjectDefinition(2, "car", "Ô tô", "Car", Color(0xFF9333EA)),
+        VehicleObjectDefinition(3, "motorbike", "Xe máy", "Motorbike", Color(0xFFC84B11)),
+        VehicleObjectDefinition(5, "bus", "Xe buýt", "Bus", Color(0xFFDB2777)),
+        VehicleObjectDefinition(7, "truck", "Xe tải", "Truck", Color(0xFFC81E3A)),
+        VehicleObjectDefinition(8, "excavator", "Máy xúc", "Excavator", Color(0xFFA16207))
+    )
+
+    private val VEHICLE_DEF_BY_LABEL_ID: Map<Int, VehicleObjectDefinition> =
+        VEHICLE_OBJECT_DEFINITIONS.associateBy { it.labelId }
+
+    private val VEHICLE_DEF_BY_KEY: Map<String, VehicleObjectDefinition> =
+        VEHICLE_OBJECT_DEFINITIONS.associateBy { it.key }
+
+    private val VEHICLE_NUMERIC_LABEL_ALIASES: Map<Int, Int> = mapOf(
+        4 to 3, // person-motorbike -> motorbike
+        6 to 1  // person-bicycle -> bicycle
+    )
+
+    private val VEHICLE_STRING_LABEL_ALIASES: Map<String, Int> = mapOf(
+        "bicycle" to 1,
+        "person-bicycle" to 1,
+        "xe đạp" to 1,
+        "người đi xe đạp" to 1,
+        "car" to 2,
+        "ô tô" to 2,
+        "motorbike" to 3,
+        "motobike" to 3,
+        "motorcycle" to 3,
+        "bike" to 3,
+        "xe máy" to 3,
+        "person-motorbike" to 3,
+        "person-motobike" to 3,
+        "person-motorcycle" to 3,
+        "người đi xe máy" to 3,
+        "bus" to 5,
+        "xe buýt" to 5,
+        "xe khách" to 5,
+        "truck" to 7,
+        "xe tải" to 7,
+        "excavator" to 8,
+        "máy xúc" to 8
+    )
+
+    private val VEHICLE_SUMMARY_LABELS = setOf("all", "total")
+    private val VEHICLE_UNKNOWN_LABELS = setOf("", "unknown", "unknow", "other", "khác", "khac", "none")
+    private val VEHICLE_UNKNOWN_COLOR = Color(0xFF64748B)
+    private val WHITESPACE_UNDERSCORE_REGEX = Regex("[_\\s]+")
+
+    internal fun vehicleColorByLabelId(labelId: Int, fallback: Color): Color =
+        VEHICLE_DEF_BY_LABEL_ID[labelId]?.color ?: fallback
+
+    private fun resolveVehicleDefinition(rawLabel: String): VehicleObjectDefinition? {
+        val trimmed = rawLabel.trim()
+        if (trimmed.isEmpty()) return null
+        val numericId = trimmed.toIntOrNull()
+        if (numericId != null) {
+            val canonical = VEHICLE_NUMERIC_LABEL_ALIASES[numericId] ?: numericId
+            return VEHICLE_DEF_BY_LABEL_ID[canonical]
+        }
+        val lower = trimmed.lowercase()
+        val normalized = lower.replace(WHITESPACE_UNDERSCORE_REGEX, "-")
+        VEHICLE_DEF_BY_KEY[normalized]?.let { return it }
+        val aliasId = VEHICLE_STRING_LABEL_ALIASES[normalized] ?: VEHICLE_STRING_LABEL_ALIASES[lower]
+        return aliasId?.let { VEHICLE_DEF_BY_LABEL_ID[it] }
+    }
 
     /** Bảng ánh xạ mã đầu biển số xe sang tỉnh/thành phố (đồng bộ `lprUtils.ts` của `tenli-oneview`) */
     val PLATE_PROVINCE_MAP: Map<String, String> = mapOf(
@@ -160,17 +251,6 @@ object AiDashboardDataUtils {
         "98" to "Bắc Giang",
         "99" to "Bắc Ninh",
         "80" to "Cơ quan TW"
-    )
-
-    private val PROFILE_GROUP_FALLBACK_COLORS = listOf(
-        Color(0xFF2563EB),
-        Color(0xFF10B981),
-        Color(0xFFF59E0B),
-        Color(0xFF8B5CF6),
-        Color(0xFF0EA5E9),
-        Color(0xFFEC4899),
-        Color(0xFF14B8A6),
-        Color(0xFFE11D48)
     )
 
     fun roundDownTo10Seconds(ms: Long): Long = (ms / 10_000L) * 10_000L
@@ -443,11 +523,19 @@ object AiDashboardDataUtils {
         for (item in items) {
             val label = item.label.trim().lowercase()
             val cnt = item.count.toLong().coerceAtLeast(0L)
+            if (cnt <= 0L) continue
             when {
-                label == "all" -> total = cnt
+                label == "all" || label == "total" -> total = cnt
                 label == "car" -> cars += cnt
                 label == "truck" -> trucks += cnt
                 label in MOTORBIKE_QUICK_COUNT_LABELS -> motorbikes += cnt
+                else -> {
+                    when (resolveVehicleDefinition(item.label)?.labelId) {
+                        2 -> cars += cnt
+                        7 -> trucks += cnt
+                        3 -> motorbikes += cnt
+                    }
+                }
             }
         }
         if (total == 0L && (cars > 0L || trucks > 0L || motorbikes > 0L)) {
@@ -459,6 +547,99 @@ object AiDashboardDataUtils {
             trucks = trucks,
             motorbikes = motorbikes
         )
+    }
+
+    /**
+     * Chuẩn hóa dữ liệu `/ts/api/v1/e/vehical/count-by-label` cho biểu đồ "Thống kê theo loại phương tiện"
+     * của bài AI Nhận diện phương tiện (`VehicleRecognition`), khớp 100% `buildVehicleTypeCountStats` trong `tenli-oneview/src/utils/vehicleEvent.ts`.
+     */
+    fun buildVehicleTypeBars(
+        items: List<VehicleQuickCountModel>,
+        fallbackColor: Color = Color(0xFF0284C7)
+    ): List<DashboardBarEntry> {
+        if (items.isEmpty()) return emptyList()
+
+        data class MutableVehicleStat(
+            val key: String,
+            val labelId: Int?,
+            val labelVi: String,
+            val labelEn: String,
+            var count: Long,
+            val color: Color
+        )
+
+        val merged = LinkedHashMap<String, MutableVehicleStat>()
+        for (item in items) {
+            val cnt = item.count.toLong()
+            if (cnt <= 0L) continue
+            val rawLabel = item.label.trim()
+            val lowerLabel = rawLabel.lowercase()
+            if (lowerLabel in VEHICLE_SUMMARY_LABELS) continue
+
+            val def = resolveVehicleDefinition(rawLabel)
+            val key: String
+            val labelId: Int?
+            val labelVi: String
+            val labelEn: String
+            val color: Color
+
+            when {
+                def != null -> {
+                    key = def.key
+                    labelId = def.labelId
+                    labelVi = def.labelVi
+                    labelEn = def.labelEn
+                    color = def.color
+                }
+
+                lowerLabel in VEHICLE_UNKNOWN_LABELS -> {
+                    key = "__unknown__"
+                    labelId = null
+                    labelVi = "Không xác định"
+                    labelEn = "Unknown"
+                    color = VEHICLE_UNKNOWN_COLOR
+                }
+
+                else -> {
+                    key = "custom:$lowerLabel"
+                    labelId = null
+                    labelVi = rawLabel
+                    labelEn = rawLabel
+                    color = fallbackColor
+                }
+            }
+
+            val existing = merged[key]
+            if (existing != null) {
+                existing.count += cnt
+            } else {
+                merged[key] = MutableVehicleStat(
+                    key = key,
+                    labelId = labelId,
+                    labelVi = labelVi,
+                    labelEn = labelEn,
+                    count = cnt,
+                    color = color
+                )
+            }
+        }
+
+        return merged.values
+            .sortedWith(
+                compareByDescending<MutableVehicleStat> { it.count }
+                    .thenBy { it.labelId == null }
+                    .thenBy { it.labelId ?: Int.MAX_VALUE }
+                    .thenBy { it.labelVi.lowercase() }
+            )
+            .map { stat ->
+                DashboardBarEntry(
+                    key = stat.key,
+                    label = stat.labelVi,
+                    labelEn = stat.labelEn,
+                    value = stat.count,
+                    color = stat.color
+                )
+            }
     }
 
     /** Tổng hợp Top 10 tỉnh thành theo đầu biển số (`vehical/count-by-prefix`, khớp `lpr/DashboardPage.vue`). */
@@ -487,96 +668,162 @@ object AiDashboardDataUtils {
                 DashboardBarEntry(
                     key = key,
                     label = pair.first,
+                    labelEn = if (key == "__unknown__") "Unknown" else pair.first,
                     value = pair.second,
                     color = barColor
                 )
             }
     }
 
-    /** Tổng hợp biểu đồ phân bổ theo nhóm khuôn mặt (khớp `face-recognition/DashboardPage.vue`). */
-    fun buildFaceGroupBars(
+    /**
+     * Tổng hợp dữ liệu biểu đồ "Tỉ lệ nhận diện theo nhóm" của bài AI Nhận diện khuôn mặt (`FaceID`),
+     * khớp 100% logic `displayGroupsData` + `GroupRecognitionChart.vue` trong `tenli-oneview`:
+     * - Lọc bỏ nhóm `default`.
+     * - Nếu cấp gốc chỉ có duy nhất 1 nhóm cha không chứa hồ sơ trực tiếp và có nhóm con, tự động đi sâu xuống các nhóm con.
+     * - Với mỗi nhóm: tính tổng hồ sơ đăng ký (kể cả nhóm con) và số hồ sơ nhận diện được (`pcount`, không vượt quá `total`).
+     */
+    fun buildFaceGroupRecognitionEntries(
         groupCounts: List<EventProfileGroupCountModel>,
         profileGroups: List<BsProfileGroupModel>,
-        strangerCount: Long,
-        isEn: Boolean,
-        limit: Int = 10
-    ): List<DashboardBarEntry> {
-        val groupByUuid = HashMap<String, BsProfileGroupModel>()
-        val groupById = HashMap<Int, BsProfileGroupModel>()
-        for (g in profileGroups) {
-            g.uuid?.takeIf { it.isNotBlank() }?.let { groupByUuid[it] = g }
-            g.id?.let { groupById[it] = g }
+        profiles: List<BsProfileModel>,
+        fallbackColor: Color
+    ): List<DashboardGroupRecognitionEntry> {
+        val nonDefaultGroups = profileGroups.filter { it.name.trim().lowercase() != "default" }
+        if (nonDefaultGroups.isEmpty()) return emptyList()
+
+        fun groupKey(g: BsProfileGroupModel): String =
+            g.uuid?.takeIf { it.isNotBlank() } ?: g.id?.toString().orEmpty()
+
+        fun parentKey(g: BsProfileGroupModel): String? =
+            (g.parentUuid ?: g.parentUUID)?.trim()?.takeIf { it.isNotEmpty() }
+
+        fun resolveGroupColor(g: BsProfileGroupModel): Color {
+            AiTypeHelper.parseHexColor(g.config?.ui?.color)?.let { return it }
+            val pKey = parentKey(g)
+            if (pKey != null) {
+                val parent = nonDefaultGroups.firstOrNull {
+                    it.uuid == pKey || it.id?.toString() == pKey
+                } ?: profileGroups.firstOrNull {
+                    it.uuid == pKey || it.id?.toString() == pKey
+                }
+                AiTypeHelper.parseHexColor(parent?.config?.ui?.color)?.let { return it }
+            }
+            return fallbackColor
         }
 
-        val entries = ArrayList<DashboardBarEntry>()
-        groupCounts.forEachIndexed { idx, item ->
-            val cnt = (item.recursive?.count ?: item.count).toLong().coerceAtLeast(0L)
-            if (cnt <= 0L) return@forEachIndexed
-            val meta = item.groupUuid?.let { groupByUuid[it] } ?: item.groupId?.let { groupById[it] }
-            val name = meta?.name?.takeIf { it.isNotBlank() }
-                ?: item.groupName?.takeIf { it.isNotBlank() }
-                ?: (if (isEn) "Group ${item.groupId ?: idx + 1}" else "Nhóm ${item.groupId ?: idx + 1}")
-            val parsedColor = AiTypeHelper.parseHexColor(meta?.config?.ui?.color)
-                ?: PROFILE_GROUP_FALLBACK_COLORS[idx % PROFILE_GROUP_FALLBACK_COLORS.size]
-            entries.add(
-                DashboardBarEntry(
-                    key = item.groupUuid ?: "group_${item.groupId ?: idx}",
-                    label = name,
-                    value = cnt,
-                    color = parsedColor
-                )
+        val pcountByKey = HashMap<String, Int>()
+        val pcountByName = HashMap<String, Int>()
+        for (item in groupCounts) {
+            val pc = (item.recursive?.pcount ?: item.pcount).toInt().coerceAtLeast(0)
+            item.groupUuid?.takeIf { it.isNotBlank() }?.let { pcountByKey[it] = pc }
+            item.groupId?.let { pcountByKey[it.toString()] = pc }
+            item.groupName?.takeIf { it.isNotBlank() }?.let { pcountByName[it] = pc }
+        }
+
+        fun getGroupDescendants(rootKey: String, visited: MutableSet<String> = HashSet()): List<String> {
+            if (rootKey.isEmpty() || !visited.add(rootKey)) return emptyList()
+            val result = ArrayList<String>()
+            result.add(rootKey)
+            val rootGroup = nonDefaultGroups.firstOrNull { groupKey(it) == rootKey }
+            val altRootId = rootGroup?.id?.toString()
+            if (!altRootId.isNullOrEmpty() && altRootId != rootKey) {
+                result.add(altRootId)
+            }
+            for (child in nonDefaultGroups) {
+                val pKey = parentKey(child) ?: continue
+                if (pKey == rootKey || (altRootId != null && pKey == altRootId)) {
+                    val cKey = groupKey(child)
+                    if (cKey.isNotEmpty() && cKey !in visited) {
+                        result.addAll(getGroupDescendants(cKey, visited))
+                    }
+                }
+            }
+            return result
+        }
+
+        fun profileMatchesGroupKeys(profile: BsProfileModel, keys: Set<String>): Boolean {
+            val gList = profile.groups
+            if (!gList.isNullOrEmpty()) {
+                return gList.any { g ->
+                    val u = g.uuid?.takeIf { it.isNotBlank() }
+                    val idStr = g.id?.toString()
+                    (u != null && u in keys) || (idStr != null && idStr in keys)
+                }
+            }
+            val gIds = profile.groupIds
+            if (!gIds.isNullOrEmpty()) {
+                return gIds.any { id -> id.toString() in keys }
+            }
+            return false
+        }
+
+        fun getDirectProfilesCount(g: BsProfileGroupModel): Int {
+            val keySet = buildSet {
+                groupKey(g).takeIf { it.isNotEmpty() }?.let { add(it) }
+                g.id?.toString()?.let { add(it) }
+            }
+            if (keySet.isEmpty()) return 0
+            return profiles.count { profileMatchesGroupKeys(it, keySet) }
+        }
+
+        fun getTotalProfilesCount(g: BsProfileGroupModel): Int {
+            val gKey = groupKey(g)
+            if (gKey.isEmpty()) return 0
+            val descendantKeys = getGroupDescendants(gKey).toHashSet()
+            g.id?.toString()?.let { descendantKeys.add(it) }
+            return profiles.count { profileMatchesGroupKeys(it, descendantKeys) }
+        }
+
+        var currentLevel = nonDefaultGroups.filter { parentKey(it) == null }
+        val visitedParents = HashSet<String>()
+        while (currentLevel.size == 1) {
+            val parent = currentLevel[0]
+            val parentId = groupKey(parent)
+            if (parentId.isEmpty() || !visitedParents.add(parentId)) break
+            if (getDirectProfilesCount(parent) > 0) break
+            val altId = parent.id?.toString()
+            val children = nonDefaultGroups.filter { child ->
+                val pKey = parentKey(child)
+                pKey == parentId || (altId != null && pKey == altId)
+            }
+            if (children.isEmpty()) break
+            currentLevel = children
+        }
+
+        return currentLevel.map { g ->
+            val gKey = groupKey(g)
+            val total = getTotalProfilesCount(g)
+            val pcount = pcountByKey[gKey]
+                ?: g.id?.toString()?.let { pcountByKey[it] }
+                ?: pcountByName[g.name]
+                ?: 0
+            val identified = minOf(pcount, total)
+            val unidentified = (total - identified).coerceAtLeast(0)
+            DashboardGroupRecognitionEntry(
+                id = gKey.ifEmpty { g.name },
+                name = g.name,
+                color = resolveGroupColor(g),
+                total = total,
+                identified = identified,
+                unidentified = unidentified
             )
         }
-
-        if (strangerCount > 0L) {
-            entries.add(
-                DashboardBarEntry(
-                    key = "stranger",
-                    label = if (isEn) "Stranger" else "Người lạ",
-                    value = strangerCount,
-                    color = ErrorRed
-                )
-            )
-        }
-
-        return entries.sortedByDescending { it.value }.take(limit)
     }
 
-    /** Tổng hợp biểu đồ phân bổ theo nhãn trang phục (khớp `uniform-detection/DashboardPage.vue`). */
-    fun buildUniformLabelBars(
-        items: List<UniformCountByLabelModel>,
-        isEn: Boolean,
-        limit: Int = 10
-    ): List<DashboardBarEntry> {
-        val palette = listOf(InfoSkyDeep, SuccessGreen, OrangeDeep, PurpleAccent, ErrorRed)
-        val merged = LinkedHashMap<String, Long>()
+    /** Tổng hợp số liệu KPI trang phục từ `uniform/count-by-label` (khớp `uniform-detection/DashboardPage.vue`). */
+    fun buildUniformKpiCounts(items: List<UniformCountByLabelModel>): UniformKpiCounts {
+        var total = 0L
+        var noUniform = 0L
+        var noMask = 0L
         for (item in items) {
             val cnt = item.count.toLong().coerceAtLeast(0L)
-            if (cnt <= 0L) continue
-            val raw = item.label.trim()
-            val lower = raw.lowercase()
-            val display = if (raw.isEmpty() || raw == "-" || lower == "unknown" || lower == "unknow" || lower == "nouniform" || lower == "no_uniform") {
-                if (isEn) "Wrong uniform" else "Đồng phục không đúng"
-            } else {
-                raw
+            when (item.label.trim().lowercase()) {
+                "all" -> total = cnt
+                "nouniform", "no_uniform", "no-uniform" -> noUniform = cnt
+                "nomask", "no_mask", "no-mask" -> noMask = cnt
             }
-            merged[display] = (merged[display] ?: 0L) + cnt
         }
-
-        return merged.entries
-            .sortedByDescending { it.value }
-            .take(limit)
-            .mapIndexed { idx, (label, cnt) ->
-                val isViolation = label.lowercase().let {
-                    it.contains("không đúng") || it.contains("wrong") || it.contains("vi phạm") || it.contains("sai")
-                }
-                DashboardBarEntry(
-                    key = "uniform_$label",
-                    label = label,
-                    value = cnt,
-                    color = if (isViolation) ErrorRed else palette[idx % palette.size]
-                )
-            }
+        return UniformKpiCounts(total = total, noUniform = noUniform, noMask = noMask)
     }
 
     fun formatGroupedNumber(value: Long, isEn: Boolean): String {

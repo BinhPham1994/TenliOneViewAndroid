@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:drawable="@drawable/logo_pwa"
-        android:gravity="center"
-        android:width="96dp"
-        android:height="96dp" />
-</layer-list>
+<!--
+    Inset 28% mỗi cạnh => logo_pwa chiếm đúng 44% (1 - 2 * 0.28) cạnh của provider.iconView
+    trên mọi phiên bản Android (API 26-36) và mọi OEM ROM:
+    - Nằm trọn trong vùng tròn an toàn 192dp/288dp (đường chéo 44% * sqrt(2) = 62.2% < 66.7%), không bao giờ bị cắt góc.
+    - Trên Android 12+ (iconView 192dp): logo hiển thị ~84.5dp (khớp gần như 1:1 với 86dp ở TenliSplashOverlay).
+    - Tỉ lệ 0.44f được dùng chung với SPLASH_ICON_CONTENT_RATIO trong SplashScreen.kt để bàn giao khớp tuyệt đối pixel.
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/logo_pwa"
+    android:inset="28%" />

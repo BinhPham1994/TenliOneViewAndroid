@@ -36,7 +36,11 @@ interface BsApi {
     // ==================== Profile ====================
 
     @GET("ts/api/v1/profiles")
-    suspend fun getProfileList(@Query("mode") mode: String = "detail"): Response<List<BsProfileModel>>
+    suspend fun getProfileList(
+        @Query("mode") mode: String = "detail",
+        @Query("limit") limit: Int? = null,
+        @Query("offset") offset: Int? = null
+    ): Response<List<BsProfileModel>>
 
     // ==================== Statistics & Counts ====================
 

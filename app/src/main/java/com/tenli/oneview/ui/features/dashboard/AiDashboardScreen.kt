@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,12 +51,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tenli.oneview.R
 import com.tenli.oneview.model.network.EventData
+import com.tenli.oneview.ui.component.CustomDatePickerDialogModal
+import com.tenli.oneview.ui.component.CustomRangePickerDialogModal
 import com.tenli.oneview.ui.component.IconBadge
 import com.tenli.oneview.ui.component.MobileEventCard
-import com.tenli.oneview.ui.component.MobileFilterBottomSheet
 import com.tenli.oneview.ui.component.MobileNativeBottomSheet
 import com.tenli.oneview.ui.component.MobileSectionHeader
-import com.tenli.oneview.ui.component.MobileTopActionButton
 import com.tenli.oneview.ui.component.MobileTopBar
 import com.tenli.oneview.ui.component.rememberIsEnglish
 import com.tenli.oneview.ui.component.rememberShimmerProgressState
@@ -91,7 +92,9 @@ fun AiDashboardScreen(
     val haptic = LocalHapticFeedback.current
 
     var showModulePicker by remember { mutableStateOf(false) }
-    var showFilterSheet by remember { mutableStateOf(false) }
+    var showTimePickerSheet by remember { mutableStateOf(false) }
+    var showCustomDateModal by remember { mutableStateOf(false) }
+    var showCustomRangeModal by remember { mutableStateOf(false) }
 
     val currentOnEventClick by rememberUpdatedState(onEventClick)
     val currentOnNavigateToEvents by rememberUpdatedState(onNavigateToEvents)
@@ -113,7 +116,6 @@ fun AiDashboardScreen(
             }
         }
     }
-    val hasActiveExtraFilter = uiState.selectedTimeFilter != TimeFilter.TODAY || uiState.selectedServiceId != null
     val sharedShimmerProgress = rememberShimmerProgressState(enabled = uiState.isLoading)
 
     val handleOpenModuleEvents: (String?) -> Unit = remember(
@@ -147,15 +149,7 @@ fun AiDashboardScreen(
             .background(colors.pageBg)
     ) {
         MobileTopBar(
-            title = stringResource(id = R.string.tab_dashboard),
-            rightAction = {
-                MobileTopActionButton(
-                    icon = LucideIcons.ListFilter,
-                    contentDescription = if (isEn) "Filter" else "Bộ lọc",
-                    hasActiveDot = hasActiveExtraFilter,
-                    onClick = { showFilterSheet = true }
-                )
-            }
+            title = stringResource(id = R.string.tab_dashboard)
         )
 
         // Thanh chọn nhanh Bài AI (mặc định 1 bài AI, bấm vào để chuyển sang bài AI khác ngay) + chip Thời gian
@@ -177,7 +171,13 @@ fun AiDashboardScreen(
                     }
                     showModulePicker = true
                 },
-                onTimeClick = { showFilterSheet = true }
+                onTimeClick = {
+                    try {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    } catch (_: Exception) {
+                    }
+                    showTimePickerSheet = true
+                }
             )
         }
 
@@ -239,8 +239,8 @@ fun AiDashboardScreen(
                     // 3. Biểu đồ xu hướng theo thời gian (Line/Area hoặc Cột đôi Vào/Ra)
                     item(key = "dash_trend_chart", contentType = "trend_chart") {
                         DashboardChartCard(
-                            title = if (isEn) uiState.trendTitleEn.ifEmpty { "Trend Over Time" }
-                            else uiState.trendTitleVi.ifEmpty { "Xu hướng theo thời gian" },
+                            title = if (isEn) uiState.trendTitleEn.ifEmpty { "Event Distribution Over Time" }
+                            else uiState.trendTitleVi.ifEmpty { "Phân bổ sự kiện theo thời gian" },
                             isLoading = uiState.isTrendLoading && uiState.trendLabels.isEmpty(),
                             shimmerProgress = sharedShimmerProgress,
                             modifier = Modifier.padding(top = spacing.space12)
@@ -273,30 +273,24 @@ fun AiDashboardScreen(
                         }
                     }
 
-                    // 4. Biểu đồ đặc thù của bài AI (Tỉnh thành LPR / Nhóm đối tượng FaceID / Nhãn trang phục Uniform)
-                    if (uiState.secondaryChartTitleVi.isNotEmpty() &&
-                        (uiState.secondaryChartBars.isNotEmpty() || uiState.isSecondaryChartLoading)
+                    // 4a. Biểu đồ đặc thù đặt TRƯỚC biểu đồ Camera (Tỉnh thành LPR / Loại phương tiện VehicleRecognition)
+                    if (uiState.secondaryChartType != DashboardSecondaryChartType.NONE &&
+                        uiState.secondaryChartPlacement == DashboardSecondaryChartPlacement.BEFORE_CAMERA
                     ) {
-                        item(key = "dash_secondary_chart", contentType = "secondary_chart") {
-                            DashboardChartCard(
-                                title = if (isEn) uiState.secondaryChartTitleEn else uiState.secondaryChartTitleVi,
-                                isLoading = uiState.isSecondaryChartLoading && uiState.secondaryChartBars.isEmpty(),
+                        item(key = "dash_secondary_chart_before", contentType = "secondary_chart") {
+                            DashboardSecondaryChartCard(
+                                uiState = uiState,
+                                isEn = isEn,
                                 shimmerProgress = sharedShimmerProgress,
                                 modifier = Modifier.padding(top = spacing.space12)
-                            ) {
-                                DashboardHorizontalBarChart(
-                                    bars = uiState.secondaryChartBars,
-                                    isDual = false,
-                                    isEn = isEn
-                                )
-                            }
+                            )
                         }
                     }
 
                     // 5. Biểu đồ phân bổ theo Camera (Top 10 - chạm để mở danh sách sự kiện lọc đúng camera & bài AI)
                     item(key = "dash_camera_chart", contentType = "camera_chart") {
                         DashboardChartCard(
-                            title = if (isEn) uiState.cameraChartTitleEn.ifEmpty { "Events by Camera" }
+                            title = if (isEn) uiState.cameraChartTitleEn.ifEmpty { "Event Distribution by Camera" }
                             else uiState.cameraChartTitleVi.ifEmpty { "Phân bổ sự kiện theo camera" },
                             isLoading = uiState.isCameraChartLoading && uiState.cameraChartBars.isEmpty(),
                             shimmerProgress = sharedShimmerProgress,
@@ -313,6 +307,20 @@ fun AiDashboardScreen(
                         }
                     }
 
+                    // 4b. Biểu đồ đặc thù đặt SAU biểu đồ Camera (Tỉ lệ nhận diện theo nhóm của FaceID - khớp face-recognition/DashboardPage.vue)
+                    if (uiState.secondaryChartType != DashboardSecondaryChartType.NONE &&
+                        uiState.secondaryChartPlacement == DashboardSecondaryChartPlacement.AFTER_CAMERA
+                    ) {
+                        item(key = "dash_secondary_chart_after", contentType = "secondary_chart") {
+                            DashboardSecondaryChartCard(
+                                uiState = uiState,
+                                isEn = isEn,
+                                shimmerProgress = sharedShimmerProgress,
+                                modifier = Modifier.padding(top = spacing.space12)
+                            )
+                        }
+                    }
+
                     // 6. Sự kiện gần đây của bài AI đang chọn
                     if (uiState.recentEvents.isNotEmpty()) {
                         item(key = "dash_recent_header", contentType = "recent_header") {
@@ -320,29 +328,33 @@ fun AiDashboardScreen(
                                 modifier = Modifier
                                     .widthIn(max = spacing.contentMaxWidth)
                                     .fillMaxWidth()
-                                    .padding(top = spacing.space16)
+                                    .padding(top = spacing.space28)
                             ) {
                                 MobileSectionHeader(
                                     title = if (isEn) "Recent Events" else "Sự kiện gần đây",
                                     actionText = if (isEn) "All" else "Tất cả",
-                                    actionColor = colors.accent,
+                                    actionColor = colors.textMuted,
                                     onActionClick = { handleOpenModuleEvents(null) }
                                 )
                             }
                         }
 
-                        items(
+                        itemsIndexed(
                             items = uiState.recentEvents,
-                            key = { ev -> "dash_ev_${ev.serviceId}_${ev.id}_${ev.time}" },
-                            contentType = { "recent_event_card" }
-                        ) { event ->
+                            key = { _, ev -> "dash_ev_${ev.serviceId}_${ev.id}_${ev.time}" },
+                            contentType = { _, _ -> "recent_event_card" }
+                        ) { index, event ->
                             val cameraName = event.cameraUuidOrNull?.let { uiState.cameraNameMap[it] }.orEmpty()
                             val onClick = remember(event) { { handleRecentEventClick(event) } }
                             Box(
                                 modifier = Modifier
                                     .widthIn(max = spacing.contentMaxWidth)
                                     .fillMaxWidth()
-                                    .padding(horizontal = spacing.space10, vertical = spacing.space4)
+                                    .padding(
+                                        start = spacing.space10,
+                                        end = spacing.space10,
+                                        top = if (index == 0) 0.dp else spacing.space8
+                                    )
                             ) {
                                 MobileEventCard(
                                     event = event,
@@ -373,29 +385,58 @@ fun AiDashboardScreen(
         )
     }
 
-    // Bộ lọc đầy đủ (Bài AI + Khoảng thời gian + Chi nhánh)
-    if (showFilterSheet) {
-        MobileFilterBottomSheet(
-            title = if (isEn) "Dashboard Filter" else "Bộ lọc điều hành",
-            showScope = uiState.aiServices.size > 1,
-            aiServices = uiState.aiServices,
-            selectedServiceId = uiState.selectedServiceId,
-            showTime = true,
+    // Bottom sheet chọn khoảng thời gian trực tiếp khi bấm vào chip thời gian
+    if (showTimePickerSheet) {
+        DashboardTimeFilterBottomSheet(
             selectedTimeFilter = uiState.selectedTimeFilter,
-            showCamera = false,
-            showEventType = true,
-            activeModules = uiState.availableModules,
-            selectedAiType = selectedModule?.sensorType,
-            allowAllEventTypes = false,
-            onApply = { serviceId, timeFilter, _, aiType ->
-                viewModel.applyFilters(
-                    serviceId = serviceId,
-                    timeFilter = timeFilter,
-                    moduleSensorType = aiType
-                )
+            customDateStartMs = uiState.customDateStartMs,
+            customRangeFromMs = uiState.customRangeFromMs,
+            customRangeToMs = uiState.customRangeToMs,
+            isEn = isEn,
+            onSelect = { filter ->
+                showTimePickerSheet = false
+                when (filter) {
+                    TimeFilter.CUSTOM_DATE -> {
+                        TimeFilter.setCustomDate(uiState.customDateStartMs)
+                        showCustomDateModal = true
+                    }
+                    TimeFilter.CUSTOM_RANGE -> {
+                        TimeFilter.setCustomRange(uiState.customRangeFromMs, uiState.customRangeToMs)
+                        showCustomRangeModal = true
+                    }
+                    else -> viewModel.setTimeFilter(filter)
+                }
             },
-            onReset = viewModel::resetFilters,
-            onDismiss = { showFilterSheet = false }
+            onDismiss = { showTimePickerSheet = false }
+        )
+    }
+
+    if (showCustomDateModal) {
+        CustomDatePickerDialogModal(
+            initialMillis = uiState.customDateStartMs,
+            isEn = isEn,
+            isDark = colors.isDark,
+            onDismiss = { showCustomDateModal = false },
+            onConfirm = { pickedMillis ->
+                TimeFilter.setCustomDate(pickedMillis)
+                showCustomDateModal = false
+                viewModel.setTimeFilter(TimeFilter.CUSTOM_DATE)
+            }
+        )
+    }
+
+    if (showCustomRangeModal) {
+        CustomRangePickerDialogModal(
+            initialFromMillis = uiState.customRangeFromMs,
+            initialToMillis = uiState.customRangeToMs,
+            isEn = isEn,
+            isDark = colors.isDark,
+            onDismiss = { showCustomRangeModal = false },
+            onConfirm = { fromMillis, toMillis ->
+                TimeFilter.setCustomRange(fromMillis, toMillis)
+                showCustomRangeModal = false
+                viewModel.setTimeFilter(TimeFilter.CUSTOM_RANGE)
+            }
         )
     }
 }
@@ -547,8 +588,13 @@ private fun DashboardKpiCard(
         DashboardKpiIcon.CAR, DashboardKpiIcon.TRUCK, DashboardKpiIcon.MOTORBIKE -> LucideIcons.Car
         DashboardKpiIcon.USERS -> LucideIcons.Users
         DashboardKpiIcon.STRANGER -> LucideIcons.User
-        DashboardKpiIcon.PERSON_IN, DashboardKpiIcon.PERSON_OUT, DashboardKpiIcon.BALANCE -> LucideIcons.ArrowLeftRight
+        DashboardKpiIcon.PERSON_IN -> LucideIcons.LogIn
+        DashboardKpiIcon.PERSON_OUT -> LucideIcons.LogOut
+        DashboardKpiIcon.BALANCE -> LucideIcons.ArrowLeftRight
         DashboardKpiIcon.ALERT -> LucideIcons.AlertTriangle
+        DashboardKpiIcon.FLAME -> LucideIcons.Flame
+        DashboardKpiIcon.SHIELD_CHECK -> LucideIcons.ShieldCheck
+        DashboardKpiIcon.SHIELD_ALERT -> LucideIcons.ShieldAlert
     }
     val gradient = remember(card.accentColor) {
         listOf(
@@ -593,6 +639,50 @@ private fun DashboardKpiSkeletonGrid(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DashboardSecondaryChartCard(
+    uiState: AiDashboardUiState,
+    isEn: Boolean,
+    shimmerProgress: androidx.compose.runtime.State<Float>,
+    modifier: Modifier = Modifier
+) {
+    val isLoading = when (uiState.secondaryChartType) {
+        DashboardSecondaryChartType.HORIZONTAL_BAR ->
+            uiState.isSecondaryChartLoading && uiState.secondaryChartBars.isEmpty()
+
+        DashboardSecondaryChartType.GROUP_RECOGNITION ->
+            uiState.isSecondaryChartLoading && uiState.faceGroupRecognitionEntries.isEmpty()
+
+        DashboardSecondaryChartType.NONE -> false
+    }
+
+    DashboardChartCard(
+        title = if (isEn) uiState.secondaryChartTitleEn else uiState.secondaryChartTitleVi,
+        isLoading = isLoading,
+        shimmerProgress = shimmerProgress,
+        modifier = modifier
+    ) {
+        when (uiState.secondaryChartType) {
+            DashboardSecondaryChartType.HORIZONTAL_BAR -> {
+                DashboardHorizontalBarChart(
+                    bars = uiState.secondaryChartBars,
+                    isDual = false,
+                    isEn = isEn
+                )
+            }
+
+            DashboardSecondaryChartType.GROUP_RECOGNITION -> {
+                DashboardGroupRecognitionChart(
+                    groups = uiState.faceGroupRecognitionEntries,
+                    isEn = isEn
+                )
+            }
+
+            DashboardSecondaryChartType.NONE -> Unit
         }
     }
 }
@@ -804,6 +894,127 @@ private fun AiModulePickerBottomSheet(
                             tint = modColor,
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardTimeFilterBottomSheet(
+    selectedTimeFilter: TimeFilter,
+    customDateStartMs: Long,
+    customRangeFromMs: Long,
+    customRangeToMs: Long,
+    isEn: Boolean,
+    onSelect: (TimeFilter) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MaterialTheme.appColors
+    val spacing = MaterialTheme.spacing
+    val rowShape = remember(spacing.radiusSmall) { RoundedCornerShape(spacing.radiusSmall) }
+
+    val options = remember(isEn) {
+        listOf(
+            TimeFilter.TODAY to (if (isEn) "Today" else "Hôm nay"),
+            TimeFilter.YESTERDAY to (if (isEn) "Yesterday" else "Hôm qua"),
+            TimeFilter.LAST_7_DAYS to (if (isEn) "Last 7 days" else "7 ngày qua"),
+            TimeFilter.CUSTOM_DATE to (if (isEn) "Select date" else "Tùy chọn ngày"),
+            TimeFilter.CUSTOM_RANGE to (if (isEn) "Custom" else "Tùy chỉnh")
+        )
+    }
+
+    MobileNativeBottomSheet(
+        title = if (isEn) "Select Time Range" else "Chọn khoảng thời gian",
+        icon = LucideIcons.Clock,
+        iconColor = colors.accent,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(spacing.space4)
+        ) {
+            options.forEach { (filter, label) ->
+                val isSelected = filter == selectedTimeFilter
+                val isCustom = filter == TimeFilter.CUSTOM_DATE || filter == TimeFilter.CUSTOM_RANGE
+                val activeCustomDetail = if (isSelected && isCustom) {
+                    TimeFilter.formatDisplayLabel(
+                        filter = filter,
+                        isEn = isEn,
+                        customDateStartMs = customDateStartMs,
+                        customRangeFromMs = customRangeFromMs,
+                        customRangeToMs = customRangeToMs
+                    )
+                } else {
+                    null
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(rowShape)
+                        .background(
+                            if (isSelected) colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.09f)
+                            else Color.Transparent
+                        )
+                        .clickable { onSelect(filter) }
+                        .padding(horizontal = spacing.space12, vertical = spacing.space12),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(spacing.space10)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isSelected) colors.textStrong else colors.textTitle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!activeCustomDetail.isNullOrEmpty() && activeCustomDetail != label) {
+                            Text(
+                                text = activeCustomDetail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(spacing.space8))
+                    if (isSelected && !isCustom) {
+                        Icon(
+                            imageVector = LucideIcons.Check,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else if (isCustom) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.space6)
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = LucideIcons.Check,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = LucideIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }

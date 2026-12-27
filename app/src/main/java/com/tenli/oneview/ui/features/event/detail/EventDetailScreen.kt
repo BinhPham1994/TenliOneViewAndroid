@@ -3059,15 +3059,14 @@ private fun RelatedEventsHeaderButton(
         modifier = Modifier
             .size(spacing.iconButtonSmall)
             .clip(btnShape)
-            .background(colors.surface)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = LucideIcons.History,
             contentDescription = if (isEn) "Related events" else "Sự kiện liên quan",
-            tint = colors.activeContent,
-            modifier = Modifier.size(spacing.iconSmall)
+            tint = colors.iconDefault,
+            modifier = Modifier.size(spacing.iconSmallMedium)
         )
     }
 }

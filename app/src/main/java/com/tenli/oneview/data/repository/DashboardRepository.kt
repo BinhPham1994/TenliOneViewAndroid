@@ -14,6 +14,7 @@ import com.tenli.oneview.data.network.api.EventApi
 import com.tenli.oneview.data.network.api.VmsApi
 import com.tenli.oneview.model.network.AIServiceModel
 import com.tenli.oneview.model.network.BsProfileGroupModel
+import com.tenli.oneview.model.network.BsProfileModel
 import com.tenli.oneview.model.network.CameraImageLinkModel
 import com.tenli.oneview.model.network.CameraModel
 import com.tenli.oneview.model.network.EventData
@@ -242,8 +243,56 @@ class DashboardRepository(
     suspend fun getProfileGroupList(): Response<List<BsProfileGroupModel>> =
         bsApi.getProfileGroupList()
 
+    suspend fun getProfileListAll(): List<BsProfileModel> {
+        val accumulated = ArrayList<BsProfileModel>()
+        val seenKeys = HashSet<String>()
+        var offset = 0
+        var pageCount = 0
+
+        while (pageCount < MAX_PROFILE_PAGES) {
+            pageCount++
+            val batch = safeApiCall {
+                bsApi.getProfileList(mode = "detail", limit = PROFILE_FETCH_LIMIT, offset = offset)
+            }.getOrNull()?.body() ?: break
+
+            var addedInBatch = 0
+            for (item in batch) {
+                val key = item.uuid?.takeIf { it.isNotBlank() } ?: item.id?.toString()
+                if (key != null && !seenKeys.add(key)) continue
+                accumulated.add(item)
+                addedInBatch++
+            }
+
+            if (batch.size < PROFILE_FETCH_LIMIT || batch.size > PROFILE_FETCH_LIMIT || addedInBatch == 0) {
+                break
+            }
+            offset += PROFILE_FETCH_LIMIT
+        }
+
+        if (accumulated.isEmpty()) {
+            val fallback = safeApiCall { bsApi.getProfileList() }.getOrNull()?.body().orEmpty()
+            if (fallback.isNotEmpty()) {
+                EventCacheManager.cacheProfilesInMemory(fallback, emptyList())
+                return fallback
+            }
+        } else {
+            EventCacheManager.cacheProfilesInMemory(accumulated, emptyList())
+        }
+        return accumulated
+    }
+
+    fun getProfilesInMemory(): List<BsProfileModel> =
+        EventCacheManager.getProfilesInMemory()
+
     fun getProfileGroupsInMemory(): List<BsProfileGroupModel> =
         EventCacheManager.getProfileGroupsInMemory()
+
+    fun cacheProfilesInMemory(
+        profiles: List<BsProfileModel> = emptyList(),
+        groups: List<BsProfileGroupModel> = emptyList()
+    ) {
+        EventCacheManager.cacheProfilesInMemory(profiles, groups)
+    }
 
     suspend fun getCameraList(): Response<List<CameraModel>> =
         vmsApi.getCameraList()
@@ -300,6 +349,8 @@ class DashboardRepository(
 
     companion object {
         private const val PREF_VIEW_MODE = "mobile_event_view_mode"
+        private const val PROFILE_FETCH_LIMIT = 1000
+        private const val MAX_PROFILE_PAGES = 100
         private val prewarmProfilesMutex = Mutex()
     }
 }

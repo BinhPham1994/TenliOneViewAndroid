@@ -31,5 +31,6 @@
     <color name="ios_background">#E8E8ED</color>
     <color name="image_background">#f2f1f6</color>
     <color name="blue_color">#2563EB</color>
+    <color name="splash_background">#FFFFFF</color>
 
 </resources>

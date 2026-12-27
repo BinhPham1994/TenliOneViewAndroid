@@ -296,13 +296,7 @@ fun EventScreen(
                                     else "Thử bỏ bớt hoặc đổi điều kiện lọc đang bật"
                                 } else {
                                     null
-                                },
-                                actionLabel = if (uiState.hasActiveFilter) {
-                                    if (isEn) "Clear filters" else "Xóa bộ lọc"
-                                } else {
-                                    null
-                                },
-                                onAction = if (uiState.hasActiveFilter) viewModel::resetFilters else null
+                                }
                             )
                         }
                     }

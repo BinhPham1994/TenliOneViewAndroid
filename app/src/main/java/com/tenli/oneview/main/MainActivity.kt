@@ -74,7 +74,9 @@ import com.tenli.oneview.firebase.FcmTokenManager
 import com.tenli.oneview.ui.component.enableAppEdgeToEdge
 import com.tenli.oneview.ui.component.rememberIsEnglish
 import com.tenli.oneview.ui.features.auth.login.LoginScreen
+import com.tenli.oneview.ui.features.splash.SPLASH_ICON_CONTENT_RATIO
 import com.tenli.oneview.ui.features.splash.SplashDestination
+import com.tenli.oneview.ui.features.splash.SplashHandoffMetrics
 import com.tenli.oneview.ui.features.splash.SplashViewModel
 import com.tenli.oneview.ui.features.splash.TenliSplashOverlay
 import com.tenli.oneview.ui.navigation.AppNavigation
@@ -106,6 +108,8 @@ class MainActivity : ComponentActivity() {
     private val splashViewModel: SplashViewModel by viewModels { SplashViewModel.Factory }
     private var pendingEventNav by mutableStateOf<PendingEventNav?>(null)
     private var showAnimatedSplash by mutableStateOf(false)
+    private var splashHandoffMetrics by mutableStateOf<SplashHandoffMetrics?>(null)
+    private var isSystemSplashExited by mutableStateOf(false)
 
     private val appUpdateManager: AppUpdateManager by lazy { AppUpdateManagerFactory.create(this) }
     private var updateRetryCount = 0
@@ -145,9 +149,38 @@ class MainActivity : ComponentActivity() {
         splashScreen.setKeepOnScreenCondition {
             splashViewModel.uiState.value.destination is SplashDestination.Loading
         }
-        // Gỡ ngay màn hình splash tĩnh của hệ thống khi Frame 1 đã dựng xong để chuyển liền mạch sang TenliSplashOverlay
+        // Bàn giao liền mạch từ splash tĩnh sang TenliSplashOverlay: đo đúng vị trí & kích thước logo tĩnh rồi
+        // giữ thêm 1 nhịp VSync để Compose vẽ frame trùng khít trước khi gỡ lớp splash hệ thống (0 nháy, 0 nhảy).
         splashScreen.setOnExitAnimationListener { provider ->
-            provider.remove()
+            if (!showAnimatedSplash) {
+                runCatching { provider.remove() }
+                return@setOnExitAnimationListener
+            }
+
+            val iconView = runCatching { provider.iconView }.getOrNull()
+            val handoff = if (iconView != null && iconView.width > 0 && iconView.height > 0) {
+                val loc = IntArray(2)
+                iconView.getLocationInWindow(loc)
+                val iconContainerSizePx = minOf(iconView.width, iconView.height).toFloat()
+                SplashHandoffMetrics(
+                    iconCenterX = loc[0] + iconView.width * 0.5f,
+                    iconCenterY = loc[1] + iconView.height * 0.5f,
+                    logoSizePx = iconContainerSizePx * SPLASH_ICON_CONTENT_RATIO
+                )
+            } else {
+                null
+            }
+
+            splashHandoffMetrics = handoff
+            isSystemSplashExited = true
+
+            if (provider.view.isAttachedToWindow) {
+                provider.view.postOnAnimation {
+                    runCatching { provider.remove() }
+                }
+            } else {
+                runCatching { provider.remove() }
+            }
         }
 
         // Chỉ xử lý intent & kiểm tra cập nhật ở lần tạo đầu (không lặp lại khi recreate do đổi ngôn ngữ)
@@ -218,6 +251,8 @@ class MainActivity : ComponentActivity() {
                     if (showAnimatedSplash) {
                         TenliSplashOverlay(
                             onFinished = { showAnimatedSplash = false },
+                            handoffMetrics = splashHandoffMetrics,
+                            isSystemSplashExited = isSystemSplashExited,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .zIndex(200f)

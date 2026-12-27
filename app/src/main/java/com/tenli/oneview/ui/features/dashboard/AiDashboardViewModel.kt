@@ -17,16 +17,10 @@ import com.tenli.oneview.data.local.UserSession
 import com.tenli.oneview.data.repository.DashboardRepository
 import com.tenli.oneview.model.network.AIServiceModel
 import com.tenli.oneview.model.network.BsProfileGroupModel
+import com.tenli.oneview.model.network.BsProfileModel
 import com.tenli.oneview.model.network.CameraModel
 import com.tenli.oneview.model.network.EventData
-import com.tenli.oneview.model.network.EventProfileGroupCountModel
 import com.tenli.oneview.model.network.Monitor
-import com.tenli.oneview.model.network.UniformCountByLabelModel
-import com.tenli.oneview.model.network.VehicleCountByPrefixModel
-import com.tenli.oneview.model.network.VehicleQuickCountModel
-import com.tenli.oneview.model.network.VmsCountOverviewModel
-import com.tenli.oneview.model.network.VmsEventCountByCameraModel
-import com.tenli.oneview.model.network.VmsEventStatisticalOverTimeModel
 import com.tenli.oneview.ui.features.event.EventDescendingComparator
 import com.tenli.oneview.ui.features.event.buildCameraNameMap
 import com.tenli.oneview.ui.features.event.permittedDistinct
@@ -73,7 +67,10 @@ enum class DashboardKpiIcon {
     PERSON_IN,
     PERSON_OUT,
     BALANCE,
-    ALERT
+    ALERT,
+    FLAME,
+    SHIELD_CHECK,
+    SHIELD_ALERT
 }
 
 @Immutable
@@ -90,6 +87,17 @@ data class DashboardKpiCardModel(
 enum class DashboardTrendMode {
     SINGLE_AREA_LINE,
     DUAL_IN_OUT_BAR
+}
+
+enum class DashboardSecondaryChartType {
+    NONE,
+    HORIZONTAL_BAR,
+    GROUP_RECOGNITION
+}
+
+enum class DashboardSecondaryChartPlacement {
+    BEFORE_CAMERA,
+    AFTER_CAMERA
 }
 
 @Immutable
@@ -122,9 +130,12 @@ data class AiDashboardUiState(
     val secondaryTrendColor: Color = OrangeDeep,
     val trendTitleVi: String = "",
     val trendTitleEn: String = "",
+    val secondaryChartType: DashboardSecondaryChartType = DashboardSecondaryChartType.NONE,
+    val secondaryChartPlacement: DashboardSecondaryChartPlacement = DashboardSecondaryChartPlacement.BEFORE_CAMERA,
     val secondaryChartTitleVi: String = "",
     val secondaryChartTitleEn: String = "",
     val secondaryChartBars: List<DashboardBarEntry> = emptyList(),
+    val faceGroupRecognitionEntries: List<DashboardGroupRecognitionEntry> = emptyList(),
     val cameraChartTitleVi: String = "",
     val cameraChartTitleEn: String = "",
     val cameraChartIsDual: Boolean = false,
@@ -162,6 +173,12 @@ class AiDashboardViewModel(
 
     @Volatile
     private var profileGroupsAttempted: Boolean = false
+
+    @Volatile
+    private var cachedProfiles: List<BsProfileModel> = emptyList()
+
+    @Volatile
+    private var profilesAttempted: Boolean = false
 
     @Volatile
     private var lastLoadedKey: String? = null
@@ -219,48 +236,72 @@ class AiDashboardViewModel(
     private data class ModulePlaceholderTitles(
         val trendTitleVi: String,
         val trendTitleEn: String,
+        val secondaryChartType: DashboardSecondaryChartType = DashboardSecondaryChartType.NONE,
+        val secondaryChartPlacement: DashboardSecondaryChartPlacement = DashboardSecondaryChartPlacement.BEFORE_CAMERA,
         val secondaryTitleVi: String = "",
         val secondaryTitleEn: String = "",
         val cameraTitleVi: String = "Phân bổ sự kiện theo camera",
-        val cameraTitleEn: String = "Events by Camera"
+        val cameraTitleEn: String = "Event Distribution by Camera"
     )
 
     private fun placeholderTitlesFor(module: AiModuleOption): ModulePlaceholderTitles = when (module.key) {
         "FaceID" -> ModulePlaceholderTitles(
-            trendTitleVi = "Xu hướng nhận diện theo thời gian",
-            trendTitleEn = "Recognition Trend",
-            secondaryTitleVi = "Phân bổ theo nhóm đối tượng",
-            secondaryTitleEn = "Visitor Group Breakdown",
-            cameraTitleVi = "Nhận diện theo camera",
-            cameraTitleEn = "Detections by Camera"
+            trendTitleVi = "Phân bổ sự kiện theo thời gian",
+            trendTitleEn = "Event Distribution over Time",
+            secondaryChartType = DashboardSecondaryChartType.GROUP_RECOGNITION,
+            secondaryChartPlacement = DashboardSecondaryChartPlacement.AFTER_CAMERA,
+            secondaryTitleVi = "Tỉ lệ nhận diện theo nhóm",
+            secondaryTitleEn = "Recognition Rate by Group",
+            cameraTitleVi = "Phân bổ sự kiện theo camera",
+            cameraTitleEn = "Event Distribution by Camera"
         )
 
         "LPR" -> ModulePlaceholderTitles(
-            trendTitleVi = "Lưu lượng xe theo thời gian",
-            trendTitleEn = "Vehicle Traffic Over Time",
+            trendTitleVi = "Phân bổ sự kiện theo thời gian",
+            trendTitleEn = "Event Distribution over Time",
+            secondaryChartType = DashboardSecondaryChartType.HORIZONTAL_BAR,
+            secondaryChartPlacement = DashboardSecondaryChartPlacement.BEFORE_CAMERA,
             secondaryTitleVi = "Thống kê biển số theo tỉnh thành",
             secondaryTitleEn = "Plates by Province",
             cameraTitleVi = "Thống kê biển số theo camera",
             cameraTitleEn = "Plates by Camera"
         )
 
-        "PersonInOut" -> ModulePlaceholderTitles(
-            trendTitleVi = "Phân bổ lượt vào ra theo thời gian",
-            trendTitleEn = "In / Out Trend Over Time",
-            cameraTitleVi = "Phân bổ lượt vào ra theo camera",
-            cameraTitleEn = "In / Out by Camera"
+        "VehicleRecognition" -> ModulePlaceholderTitles(
+            trendTitleVi = "Phân bổ sự kiện theo thời gian",
+            trendTitleEn = "Event Distribution over Time",
+            secondaryChartType = DashboardSecondaryChartType.HORIZONTAL_BAR,
+            secondaryChartPlacement = DashboardSecondaryChartPlacement.BEFORE_CAMERA,
+            secondaryTitleVi = "Thống kê theo loại phương tiện",
+            secondaryTitleEn = "Statistics by Vehicle Type",
+            cameraTitleVi = "Phân bổ sự kiện theo camera",
+            cameraTitleEn = "Event Distribution by Camera"
         )
 
-        "Uniform" -> ModulePlaceholderTitles(
-            trendTitleVi = "Xu hướng theo thời gian",
-            trendTitleEn = "Trend Over Time",
-            secondaryTitleVi = "Phân bổ theo nhãn trang phục",
-            secondaryTitleEn = "Uniform Label Distribution"
+        "PersonInOut" -> ModulePlaceholderTitles(
+            trendTitleVi = "Phân bổ lượt vào ra theo thời gian",
+            trendTitleEn = "In/Out Distribution Over Time",
+            cameraTitleVi = "Phân bổ lượt vào ra theo camera",
+            cameraTitleEn = "In/Out Distribution by Camera"
+        )
+
+        "OrderRecognition" -> ModulePlaceholderTitles(
+            trendTitleVi = "Phân bổ đơn hàng theo thời gian",
+            trendTitleEn = "Order Distribution Over Time",
+            cameraTitleVi = "Phân bổ đơn hàng theo camera",
+            cameraTitleEn = "Order Distribution by Camera"
+        )
+
+        "ContainerManagement" -> ModulePlaceholderTitles(
+            trendTitleVi = "Phân bổ container theo thời gian",
+            trendTitleEn = "Container Distribution Over Time",
+            cameraTitleVi = "Phân bổ container theo camera",
+            cameraTitleEn = "Container Distribution by Camera"
         )
 
         else -> ModulePlaceholderTitles(
-            trendTitleVi = "Xu hướng theo thời gian",
-            trendTitleEn = "Trend Over Time"
+            trendTitleVi = "Phân bổ sự kiện theo thời gian",
+            trendTitleEn = "Event Distribution Over Time"
         )
     }
 
@@ -273,7 +314,7 @@ class AiDashboardViewModel(
         isLoading = isLoading,
         isKpiLoading = isLoading,
         isTrendLoading = isLoading,
-        isSecondaryChartLoading = isLoading && payload.secondaryChartTitleVi.isNotEmpty(),
+        isSecondaryChartLoading = isLoading && payload.secondaryChartType != DashboardSecondaryChartType.NONE,
         isCameraChartLoading = isLoading,
         isRefreshing = isRefreshing,
         error = null,
@@ -289,9 +330,12 @@ class AiDashboardViewModel(
         secondaryTrendColor = payload.secondaryTrendColor,
         trendTitleVi = payload.trendTitleVi,
         trendTitleEn = payload.trendTitleEn,
+        secondaryChartType = payload.secondaryChartType,
+        secondaryChartPlacement = payload.secondaryChartPlacement,
         secondaryChartTitleVi = payload.secondaryChartTitleVi,
         secondaryChartTitleEn = payload.secondaryChartTitleEn,
         secondaryChartBars = payload.secondaryChartBars,
+        faceGroupRecognitionEntries = payload.faceGroupRecognitionEntries,
         cameraChartTitleVi = payload.cameraChartTitleVi,
         cameraChartTitleEn = payload.cameraChartTitleEn,
         cameraChartIsDual = payload.cameraChartIsDual,
@@ -308,7 +352,7 @@ class AiDashboardViewModel(
             isLoading = true,
             isKpiLoading = true,
             isTrendLoading = true,
-            isSecondaryChartLoading = titles.secondaryTitleVi.isNotEmpty(),
+            isSecondaryChartLoading = titles.secondaryChartType != DashboardSecondaryChartType.NONE,
             isCameraChartLoading = true,
             isRefreshing = false,
             error = null,
@@ -320,9 +364,12 @@ class AiDashboardViewModel(
             primaryTrendColor = AiTypeHelper.getAiColor(module.sensorType),
             trendTitleVi = titles.trendTitleVi,
             trendTitleEn = titles.trendTitleEn,
+            secondaryChartType = titles.secondaryChartType,
+            secondaryChartPlacement = titles.secondaryChartPlacement,
             secondaryChartTitleVi = titles.secondaryTitleVi,
             secondaryChartTitleEn = titles.secondaryTitleEn,
             secondaryChartBars = emptyList(),
+            faceGroupRecognitionEntries = emptyList(),
             cameraChartTitleVi = titles.cameraTitleVi,
             cameraChartTitleEn = titles.cameraTitleEn,
             cameraChartIsDual = module.key == "PersonInOut",
@@ -357,9 +404,12 @@ class AiDashboardViewModel(
             secondaryTrendColor = state.secondaryTrendColor,
             trendTitleVi = state.trendTitleVi,
             trendTitleEn = state.trendTitleEn,
+            secondaryChartType = state.secondaryChartType,
+            secondaryChartPlacement = state.secondaryChartPlacement,
             secondaryChartTitleVi = state.secondaryChartTitleVi,
             secondaryChartTitleEn = state.secondaryChartTitleEn,
             secondaryChartBars = state.secondaryChartBars,
+            faceGroupRecognitionEntries = state.faceGroupRecognitionEntries,
             cameraChartTitleVi = state.cameraChartTitleVi,
             cameraChartTitleEn = state.cameraChartTitleEn,
             cameraChartIsDual = state.cameraChartIsDual,
@@ -430,6 +480,11 @@ class AiDashboardViewModel(
         if (memGroups.isNotEmpty() && cachedProfileGroups.isEmpty()) {
             cachedProfileGroups = memGroups
             profileGroupsAttempted = true
+        }
+        val memProfiles = dashboardRepository.getProfilesInMemory()
+        if (memProfiles.isNotEmpty() && cachedProfiles.isEmpty()) {
+            cachedProfiles = memProfiles
+            profilesAttempted = true
         }
 
         _uiState.update { state ->
@@ -553,6 +608,13 @@ class AiDashboardViewModel(
                 profileGroupsAttempted = true
             }
         }
+        if (cachedProfiles.isEmpty()) {
+            val memProfiles = dashboardRepository.getProfilesInMemory()
+            if (memProfiles.isNotEmpty()) {
+                cachedProfiles = memProfiles
+                profilesAttempted = true
+            }
+        }
 
         val seq = requestSeq.incrementAndGet()
         loadJob?.cancel()
@@ -567,12 +629,14 @@ class AiDashboardViewModel(
                             isLoading = true,
                             isKpiLoading = true,
                             isTrendLoading = true,
-                            isSecondaryChartLoading = titles.secondaryTitleVi.isNotEmpty(),
+                            isSecondaryChartLoading = titles.secondaryChartType != DashboardSecondaryChartType.NONE,
                             isCameraChartLoading = true,
                             isRefreshing = false,
                             error = null,
                             trendTitleVi = state.trendTitleVi.ifEmpty { titles.trendTitleVi },
                             trendTitleEn = state.trendTitleEn.ifEmpty { titles.trendTitleEn },
+                            secondaryChartType = titles.secondaryChartType,
+                            secondaryChartPlacement = titles.secondaryChartPlacement,
                             secondaryChartTitleVi = titles.secondaryTitleVi,
                             secondaryChartTitleEn = titles.secondaryTitleEn,
                             cameraChartTitleVi = state.cameraChartTitleVi.ifEmpty { titles.cameraTitleVi },
@@ -625,7 +689,7 @@ class AiDashboardViewModel(
 
                     // Sự kiện gần đây chạy hoàn toàn độc lập, cập nhật ngay khi có dữ liệu
                     val recentEventTypes = resolveRecentEventTypes(module)
-                    launch(Dispatchers.IO) {
+                    val recentEventsDeferred = async(Dispatchers.IO) {
                         val rawEvents = fetchRecentModuleEventsRaw(
                             eventTypes = recentEventTypes,
                             fromMs = fromMs,
@@ -643,6 +707,7 @@ class AiDashboardViewModel(
                                 recentEvents = recentEvents
                             )
                         }
+                        recentEvents
                     }
 
                     // Stream độc lập từng phần (KPI / Xu hướng / Biểu đồ phụ / Biểu đồ camera):
@@ -713,6 +778,20 @@ class AiDashboardViewModel(
                                 overviewServiceId = overviewServiceId,
                                 buckets = buckets,
                                 camerasDeferred = camerasDeferred
+                            )
+
+                            "FireSmoke" -> streamFireSmokeDashboard(
+                                seq = seq,
+                                module = module,
+                                fromMs = fromMs,
+                                toMs = toMs,
+                                overviewFromMs = overviewFromMs,
+                                serviceId = snapshot.selectedServiceId,
+                                serviceIdParam = serviceIdParam,
+                                overviewServiceId = overviewServiceId,
+                                buckets = buckets,
+                                camerasDeferred = camerasDeferred,
+                                recentEventsDeferred = recentEventsDeferred
                             )
 
                             else -> streamStandardModuleDashboard(
@@ -991,9 +1070,12 @@ class AiDashboardViewModel(
         val secondaryTrendColor: Color = OrangeDeep,
         val trendTitleVi: String,
         val trendTitleEn: String,
+        val secondaryChartType: DashboardSecondaryChartType = DashboardSecondaryChartType.NONE,
+        val secondaryChartPlacement: DashboardSecondaryChartPlacement = DashboardSecondaryChartPlacement.BEFORE_CAMERA,
         val secondaryChartTitleVi: String = "",
         val secondaryChartTitleEn: String = "",
         val secondaryChartBars: List<DashboardBarEntry> = emptyList(),
+        val faceGroupRecognitionEntries: List<DashboardGroupRecognitionEntry> = emptyList(),
         val cameraChartTitleVi: String,
         val cameraChartTitleEn: String,
         val cameraChartIsDual: Boolean = false,
@@ -1063,6 +1145,7 @@ class AiDashboardViewModel(
             .ifEmpty { listOf(module.sensorType) }
 
         val moduleColor = AiTypeHelper.getAiColor(module.sensorType)
+        val titles = placeholderTitlesFor(module)
         val isCameraRestricted = UserPermissionManager.isCustomCameraPermission()
 
         val statsDeferred = queryEventTypes.map { et ->
@@ -1097,14 +1180,20 @@ class AiDashboardViewModel(
             updateSection(seq) { state ->
                 state.copy(
                     isTrendLoading = false,
+                    isSecondaryChartLoading = false,
                     trendMode = DashboardTrendMode.SINGLE_AREA_LINE,
                     trendLabels = buckets.labels,
                     isHourlyTrend = buckets.isHourly,
                     primaryTrendValues = trendValues,
                     secondaryTrendValues = emptyList(),
                     primaryTrendColor = moduleColor,
-                    trendTitleVi = "Xu hướng theo thời gian",
-                    trendTitleEn = "Trend Over Time"
+                    trendTitleVi = titles.trendTitleVi,
+                    trendTitleEn = titles.trendTitleEn,
+                    secondaryChartType = DashboardSecondaryChartType.NONE,
+                    secondaryChartTitleVi = "",
+                    secondaryChartTitleEn = "",
+                    secondaryChartBars = emptyList(),
+                    faceGroupRecognitionEntries = emptyList()
                 )
             }
         }
@@ -1151,8 +1240,8 @@ class AiDashboardViewModel(
                 state.copy(
                     isCameraChartLoading = false,
                     cameraNameMap = camNameMap.ifEmpty { state.cameraNameMap },
-                    cameraChartTitleVi = "Phân bổ sự kiện theo camera",
-                    cameraChartTitleEn = "Events by Camera",
+                    cameraChartTitleVi = titles.cameraTitleVi,
+                    cameraChartTitleEn = titles.cameraTitleEn,
                     cameraChartIsDual = false,
                     cameraChartBars = cameraBars
                 )
@@ -1235,8 +1324,14 @@ class AiDashboardViewModel(
                 safeApiCall { dashboardRepository.getProfileGroupList() }.getOrNull()?.body().orEmpty()
             }
         } else null
+        val profilesJob = if (forceRefreshMeta || (!profilesAttempted && cachedProfiles.isEmpty())) {
+            profilesAttempted = true
+            async {
+                dashboardRepository.getProfileListAll()
+            }
+        } else null
 
-        // Nhánh 1: Biểu đồ xu hướng
+        // Nhánh 1: Biểu đồ phân bổ theo thời gian
         launch {
             val mergedTrend = AiDashboardDataUtils.aggregateTrendSeries(
                 knownStatsJob.await() + strangerStatsJob?.await().orEmpty(),
@@ -1251,8 +1346,8 @@ class AiDashboardViewModel(
                     primaryTrendValues = mergedTrend,
                     secondaryTrendValues = emptyList(),
                     primaryTrendColor = faceColor,
-                    trendTitleVi = "Xu hướng nhận diện theo thời gian",
-                    trendTitleEn = "Recognition Trend"
+                    trendTitleVi = "Phân bổ sự kiện theo thời gian",
+                    trendTitleEn = "Event Distribution over Time"
                 )
             }
         }
@@ -1331,25 +1426,36 @@ class AiDashboardViewModel(
             }
         }
 
-        // Nhánh 3: Biểu đồ nhóm đối tượng
+        // Nhánh 3: Biểu đồ tỉ lệ nhận diện theo nhóm (khớp GroupRecognitionChart.vue trong tenli-oneview)
         launch {
             val groupCounts = groupCountJob.await()
             profileGroupsJob?.await()?.let { list ->
-                if (list.isNotEmpty()) cachedProfileGroups = list
+                if (list.isNotEmpty()) {
+                    cachedProfileGroups = list
+                    dashboardRepository.cacheProfilesInMemory(groups = list)
+                }
             }
-            val (_, strangerCount, _) = faceCountsDeferred.await()
-            val groupBars = AiDashboardDataUtils.buildFaceGroupBars(
+            profilesJob?.await()?.let { list ->
+                if (list.isNotEmpty()) {
+                    cachedProfiles = list
+                    dashboardRepository.cacheProfilesInMemory(profiles = list)
+                }
+            }
+            val groupRecognitionEntries = AiDashboardDataUtils.buildFaceGroupRecognitionEntries(
                 groupCounts = groupCounts,
                 profileGroups = cachedProfileGroups,
-                strangerCount = strangerCount,
-                isEn = false
+                profiles = cachedProfiles,
+                fallbackColor = faceColor
             )
             updateSection(seq) { state ->
                 state.copy(
                     isSecondaryChartLoading = false,
-                    secondaryChartTitleVi = "Phân bổ theo nhóm đối tượng",
-                    secondaryChartTitleEn = "Visitor Group Breakdown",
-                    secondaryChartBars = groupBars
+                    secondaryChartType = DashboardSecondaryChartType.GROUP_RECOGNITION,
+                    secondaryChartPlacement = DashboardSecondaryChartPlacement.AFTER_CAMERA,
+                    secondaryChartTitleVi = "Tỉ lệ nhận diện theo nhóm",
+                    secondaryChartTitleEn = "Recognition Rate by Group",
+                    secondaryChartBars = emptyList(),
+                    faceGroupRecognitionEntries = groupRecognitionEntries
                 )
             }
         }
@@ -1371,8 +1477,8 @@ class AiDashboardViewModel(
                 state.copy(
                     isCameraChartLoading = false,
                     cameraNameMap = camNameMap.ifEmpty { state.cameraNameMap },
-                    cameraChartTitleVi = "Nhận diện theo camera",
-                    cameraChartTitleEn = "Detections by Camera",
+                    cameraChartTitleVi = "Phân bổ sự kiện theo camera",
+                    cameraChartTitleEn = "Event Distribution by Camera",
                     cameraChartIsDual = false,
                     cameraChartBars = cameraBars
                 )
@@ -1493,8 +1599,8 @@ class AiDashboardViewModel(
                     primaryTrendValues = trendValues,
                     secondaryTrendValues = emptyList(),
                     primaryTrendColor = lprColor,
-                    trendTitleVi = "Lưu lượng xe theo thời gian",
-                    trendTitleEn = "Vehicle Traffic Over Time"
+                    trendTitleVi = "Phân bổ sự kiện theo thời gian",
+                    trendTitleEn = "Event Distribution over Time"
                 )
             }
             // Nếu tổng KPI ban đầu bằng 0 nhưng chuỗi xu hướng có dữ liệu, bổ sung tổng số xe
@@ -1526,9 +1632,12 @@ class AiDashboardViewModel(
             updateSection(seq) { state ->
                 state.copy(
                     isSecondaryChartLoading = false,
+                    secondaryChartType = DashboardSecondaryChartType.HORIZONTAL_BAR,
+                    secondaryChartPlacement = DashboardSecondaryChartPlacement.BEFORE_CAMERA,
                     secondaryChartTitleVi = "Thống kê biển số theo tỉnh thành",
                     secondaryChartTitleEn = "Plates by Province",
-                    secondaryChartBars = provinceBars
+                    secondaryChartBars = provinceBars,
+                    faceGroupRecognitionEntries = emptyList()
                 )
             }
         }
@@ -1567,12 +1676,21 @@ class AiDashboardViewModel(
         outColor: Color,
         moduleColor: Color
     ): List<DashboardKpiCardModel> {
-        val netOccupancy = (totalIn - totalOut).coerceAtLeast(0L)
+        val total = totalIn + totalOut
         return listOf(
             DashboardKpiCardModel(
+                id = "pio_total",
+                labelVi = "Tổng lượt vào ra",
+                labelEn = "Total In/Out",
+                valueVi = AiDashboardDataUtils.formatGroupedNumber(total, false),
+                valueEn = AiDashboardDataUtils.formatGroupedNumber(total, true),
+                accentColor = moduleColor,
+                icon = DashboardKpiIcon.BALANCE
+            ),
+            DashboardKpiCardModel(
                 id = "pio_in",
-                labelVi = "Tổng lượt vào",
-                labelEn = "Total In",
+                labelVi = "Người vào",
+                labelEn = "Person In",
                 valueVi = AiDashboardDataUtils.formatGroupedNumber(totalIn, false),
                 valueEn = AiDashboardDataUtils.formatGroupedNumber(totalIn, true),
                 accentColor = inColor,
@@ -1580,21 +1698,12 @@ class AiDashboardViewModel(
             ),
             DashboardKpiCardModel(
                 id = "pio_out",
-                labelVi = "Tổng lượt ra",
-                labelEn = "Total Out",
+                labelVi = "Người ra",
+                labelEn = "Person Out",
                 valueVi = AiDashboardDataUtils.formatGroupedNumber(totalOut, false),
                 valueEn = AiDashboardDataUtils.formatGroupedNumber(totalOut, true),
                 accentColor = outColor,
                 icon = DashboardKpiIcon.PERSON_OUT
-            ),
-            DashboardKpiCardModel(
-                id = "pio_net",
-                labelVi = "Chênh lệch vào/ra",
-                labelEn = "Net Occupancy",
-                valueVi = AiDashboardDataUtils.formatGroupedNumber(netOccupancy, false),
-                valueEn = AiDashboardDataUtils.formatGroupedNumber(netOccupancy, true),
-                accentColor = moduleColor,
-                icon = DashboardKpiIcon.BALANCE
             ),
             DashboardKpiCardModel(
                 id = "pio_cams",
@@ -1655,6 +1764,7 @@ class AiDashboardViewModel(
             updateSection(seq) { state ->
                 state.copy(
                     isTrendLoading = false,
+                    isSecondaryChartLoading = false,
                     trendMode = DashboardTrendMode.DUAL_IN_OUT_BAR,
                     trendLabels = buckets.labels,
                     isHourlyTrend = buckets.isHourly,
@@ -1663,7 +1773,12 @@ class AiDashboardViewModel(
                     primaryTrendColor = inColor,
                     secondaryTrendColor = outColor,
                     trendTitleVi = "Phân bổ lượt vào ra theo thời gian",
-                    trendTitleEn = "In / Out Trend Over Time"
+                    trendTitleEn = "In/Out Distribution Over Time",
+                    secondaryChartType = DashboardSecondaryChartType.NONE,
+                    secondaryChartTitleVi = "",
+                    secondaryChartTitleEn = "",
+                    secondaryChartBars = emptyList(),
+                    faceGroupRecognitionEntries = emptyList()
                 )
             }
         }
@@ -1711,7 +1826,7 @@ class AiDashboardViewModel(
                     isCameraChartLoading = false,
                     cameraNameMap = camNameMap.ifEmpty { state.cameraNameMap },
                     cameraChartTitleVi = "Phân bổ lượt vào ra theo camera",
-                    cameraChartTitleEn = "In / Out by Camera",
+                    cameraChartTitleEn = "In/Out Distribution by Camera",
                     cameraChartIsDual = true,
                     cameraChartBars = dualCameraBars
                 )
@@ -1729,6 +1844,11 @@ class AiDashboardViewModel(
         }
     }
 
+    /**
+     * Bảng điều hành Nhận diện trang phục (`Uniform`), khớp 100% `uniform-detection/DashboardPage.vue`:
+     * - 2 biểu đồ: Phân bổ sự kiện theo thời gian (Line/Area) + Phân bổ sự kiện theo camera (Bar ngang).
+     * - API `uniform/count-by-label` chỉ dùng cho các thẻ KPI (Tổng lượt nhận diện, Vi phạm trang phục, Không đeo khẩu trang), KHÔNG vẽ biểu đồ phụ.
+     */
     private suspend fun streamUniformDashboard(
         seq: Long,
         module: AiModuleOption,
@@ -1741,36 +1861,154 @@ class AiDashboardViewModel(
         buckets: DashboardChartBuckets,
         camerasDeferred: Deferred<List<CameraModel>>?
     ) = coroutineScope {
-        launch {
-            streamStandardModuleDashboard(
-                seq = seq,
-                module = module,
-                fromMs = fromMs,
-                toMs = toMs,
-                overviewFromMs = overviewFromMs,
-                serviceId = serviceId,
-                serviceIdParam = serviceIdParam,
-                overviewServiceId = overviewServiceId,
-                buckets = buckets,
-                camerasDeferred = camerasDeferred
-            )
+        val uniformColor = AiTypeHelper.getAiColor(module.sensorType)
+        val isCameraRestricted = UserPermissionManager.isCustomCameraPermission()
+
+        val statsJob = async {
+            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-uniform-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
         }
+        val camJob = async {
+            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-uniform-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+        }
+        val overviewJob = async {
+            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-uniform-camera", null) }.getOrNull()?.body().orEmpty()
+        }
+        val labelCountJob = async {
+            safeApiCall { dashboardRepository.getUniformCountByLabel(fromMs, toMs, serviceIdParam) }.getOrNull()?.body().orEmpty()
+        }
+
+        val trendValuesDeferred = async {
+            AiDashboardDataUtils.aggregateTrendSeries(statsJob.await(), buckets)
+        }
+
+        // Nhánh 1: Biểu đồ xu hướng theo thời gian
         launch {
-            val labelCounts = safeApiCall {
-                dashboardRepository.getUniformCountByLabel(fromMs, toMs, serviceIdParam)
-            }.getOrNull()?.body().orEmpty()
-            val labelBars = AiDashboardDataUtils.buildUniformLabelBars(labelCounts, isEn = false)
+            val trendValues = trendValuesDeferred.await()
             updateSection(seq) { state ->
                 state.copy(
+                    isTrendLoading = false,
                     isSecondaryChartLoading = false,
-                    secondaryChartTitleVi = "Phân bổ theo nhãn trang phục",
-                    secondaryChartTitleEn = "Uniform Label Distribution",
-                    secondaryChartBars = labelBars
+                    trendMode = DashboardTrendMode.SINGLE_AREA_LINE,
+                    trendLabels = buckets.labels,
+                    isHourlyTrend = buckets.isHourly,
+                    primaryTrendValues = trendValues,
+                    secondaryTrendValues = emptyList(),
+                    primaryTrendColor = uniformColor,
+                    trendTitleVi = "Phân bổ sự kiện theo thời gian",
+                    trendTitleEn = "Event Distribution Over Time",
+                    secondaryChartType = DashboardSecondaryChartType.NONE,
+                    secondaryChartTitleVi = "",
+                    secondaryChartTitleEn = "",
+                    secondaryChartBars = emptyList(),
+                    faceGroupRecognitionEntries = emptyList()
                 )
+            }
+        }
+
+        // Nhánh 2: Biểu đồ phân bổ theo camera
+        val cameraResultDeferred = async {
+            val cams = camJob.await()
+            val cameras = resolveCameras(camerasDeferred)
+            val allowedUuidsLower = UserPermissionManager.buildAllowedCameraUuids(cameras)
+            val camNameMap = buildCameraNameMap(cameras)
+            val cameraBars = AiDashboardDataUtils.buildCameraBars(
+                rawCounts = cams,
+                cameraNameMap = camNameMap,
+                allowedCameraUuidsLower = allowedUuidsLower,
+                barColor = uniformColor,
+                unknownLabel = "Camera"
+            )
+            updateSection(seq) { state ->
+                state.copy(
+                    isCameraChartLoading = false,
+                    cameraNameMap = camNameMap.ifEmpty { state.cameraNameMap },
+                    cameraChartTitleVi = "Phân bổ sự kiện theo camera",
+                    cameraChartTitleEn = "Event Distribution by Camera",
+                    cameraChartIsDual = false,
+                    cameraChartBars = cameraBars
+                )
+            }
+            Pair(cams, allowedUuidsLower)
+        }
+
+        // Nhánh 3: KPI trang phục (Tổng lượt nhận diện, Vi phạm trang phục, Không đeo khẩu trang, Camera đang chạy)
+        launch {
+            val labelCounts = AiDashboardDataUtils.buildUniformKpiCounts(labelCountJob.await())
+            val total: Long
+            val noUniform: Long
+            val noMask: Long
+            val activeMonitors: Int
+
+            if (isCameraRestricted) {
+                val (cams, allowedUuidsLower) = cameraResultDeferred.await()
+                total = if (allowedUuidsLower != null) {
+                    cams.sumOf { if (it.cameraUUID.trim().lowercase() in allowedUuidsLower) it.count.toLong().coerceAtLeast(0L) else 0L }
+                } else {
+                    cams.sumOf { it.count.toLong().coerceAtLeast(0L) }
+                }
+                noUniform = labelCounts.noUniform.coerceAtMost(total)
+                noMask = labelCounts.noMask.coerceAtMost(total)
+                activeMonitors = countActiveMonitors(module, serviceId, allowedUuidsLower)
+            } else {
+                val overviewTotal = AiDashboardDataUtils.extractOverviewEventCount(overviewJob.await(), serviceId, "sensor-uniform-camera")
+                val trendSum = trendValuesDeferred.await().sumOf { it.toLong() }
+                total = maxOf(overviewTotal ?: 0L, labelCounts.total, trendSum)
+                noUniform = labelCounts.noUniform
+                noMask = labelCounts.noMask
+                activeMonitors = countActiveMonitors(module, serviceId, null)
+            }
+
+            val kpis = listOf(
+                DashboardKpiCardModel(
+                    id = "uniform_total",
+                    labelVi = "Tổng lượt nhận diện",
+                    labelEn = "Total Detections",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(total, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(total, true),
+                    accentColor = InfoSkyDeep,
+                    icon = DashboardKpiIcon.TOTAL
+                ),
+                DashboardKpiCardModel(
+                    id = "uniform_violations",
+                    labelVi = "Vi phạm trang phục",
+                    labelEn = "Uniform Violations",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(noUniform, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(noUniform, true),
+                    accentColor = uniformColor,
+                    icon = DashboardKpiIcon.SHIELD_ALERT
+                ),
+                DashboardKpiCardModel(
+                    id = "uniform_no_mask",
+                    labelVi = "Không đeo khẩu trang",
+                    labelEn = "No Mask",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(noMask, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(noMask, true),
+                    accentColor = WarningOrange,
+                    icon = DashboardKpiIcon.STRANGER
+                ),
+                DashboardKpiCardModel(
+                    id = "uniform_cameras",
+                    labelVi = "Camera đang chạy",
+                    labelEn = "Active Cameras",
+                    valueVi = activeMonitors.toString(),
+                    accentColor = SuccessGreen,
+                    icon = DashboardKpiIcon.ACTIVE_CAMERAS
+                )
+            )
+            updateSection(seq) { state ->
+                state.copy(isKpiLoading = false, kpiCards = kpis)
             }
         }
     }
 
+    /**
+     * Bảng điều hành Nhận diện phương tiện (`VehicleRecognition`), khớp 100% `vehicle-recognition/DashboardPage.vue`:
+     * - 3 biểu đồ:
+     *   1. Phân bổ sự kiện theo thời gian (Line/Area)
+     *   2. Thống kê theo loại phương tiện (Bar ngang, mỗi loại xe đúng màu chuẩn `VEHICLE_OBJECT_DEFINITIONS`)
+     *   3. Phân bổ sự kiện theo camera (Bar ngang Top 10)
+     * - 4 KPI: Tổng lượt xe, Ô tô, Xe máy, Xe tải.
+     */
     private suspend fun streamVehicleDashboard(
         seq: Long,
         module: AiModuleOption,
@@ -1783,69 +2021,325 @@ class AiDashboardViewModel(
         buckets: DashboardChartBuckets,
         camerasDeferred: Deferred<List<CameraModel>>?
     ) = coroutineScope {
+        val vehicleColor = AiTypeHelper.getAiColor(module.sensorType)
+        val isCameraRestricted = UserPermissionManager.isCustomCameraPermission()
+
+        val statsJob = async {
+            safeApiCall {
+                dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-vehicle-camera", null, serviceIdParam)
+            }.getOrNull()?.body().orEmpty()
+        }
+        val camJob = async {
+            safeApiCall {
+                dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-vehicle-camera", null, serviceIdParam)
+            }.getOrNull()?.body().orEmpty()
+        }
+        val overviewJob = async {
+            safeApiCall {
+                dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-vehicle-camera", null)
+            }.getOrNull()?.body().orEmpty()
+        }
         val quickCountJob = async {
             safeApiCall {
                 dashboardRepository.getVehicleCountByLabel(fromMs, toMs, serviceIdParam, "sensor-vehicle-camera")
             }.getOrNull()?.body().orEmpty()
         }
-        val baseJob = launch {
-            streamStandardModuleDashboard(
-                seq = seq,
-                module = module,
-                fromMs = fromMs,
-                toMs = toMs,
-                overviewFromMs = overviewFromMs,
-                serviceId = serviceId,
-                serviceIdParam = serviceIdParam,
-                overviewServiceId = overviewServiceId,
-                buckets = buckets,
-                camerasDeferred = camerasDeferred,
-                emitKpi = true
-            )
+
+        val trendValuesDeferred = async {
+            AiDashboardDataUtils.aggregateTrendSeries(statsJob.await(), buckets)
         }
-        launch {
+        val vehicleTypeBarsDeferred = async {
             val quickCounts = quickCountJob.await()
-            if (quickCounts.isEmpty()) return@launch
-            baseJob.join()
+            val bars = AiDashboardDataUtils.buildVehicleTypeBars(quickCounts, fallbackColor = vehicleColor)
+            Pair(quickCounts, bars)
+        }
+
+        // Nhánh 1: Biểu đồ phân bổ sự kiện theo thời gian
+        launch {
+            val trendValues = trendValuesDeferred.await()
+            updateSection(seq) { state ->
+                state.copy(
+                    isTrendLoading = false,
+                    trendMode = DashboardTrendMode.SINGLE_AREA_LINE,
+                    trendLabels = buckets.labels,
+                    isHourlyTrend = buckets.isHourly,
+                    primaryTrendValues = trendValues,
+                    secondaryTrendValues = emptyList(),
+                    primaryTrendColor = vehicleColor,
+                    trendTitleVi = "Phân bổ sự kiện theo thời gian",
+                    trendTitleEn = "Event Distribution Over Time"
+                )
+            }
+        }
+
+        // Nhánh 2: Biểu đồ thống kê theo loại phương tiện (khớp `vehicle-recognition/DashboardPage.vue`)
+        launch {
+            val (_, vehicleTypeBars) = vehicleTypeBarsDeferred.await()
+            updateSection(seq) { state ->
+                state.copy(
+                    isSecondaryChartLoading = false,
+                    secondaryChartType = DashboardSecondaryChartType.HORIZONTAL_BAR,
+                    secondaryChartPlacement = DashboardSecondaryChartPlacement.BEFORE_CAMERA,
+                    secondaryChartTitleVi = "Thống kê theo loại phương tiện",
+                    secondaryChartTitleEn = "Statistics by Vehicle Type",
+                    secondaryChartBars = vehicleTypeBars,
+                    faceGroupRecognitionEntries = emptyList()
+                )
+            }
+        }
+
+        // Nhánh 3: Biểu đồ phân bổ sự kiện theo camera
+        val cameraResultDeferred = async {
+            val cams = camJob.await()
+            val cameras = resolveCameras(camerasDeferred)
+            val allowedUuidsLower = UserPermissionManager.buildAllowedCameraUuids(cameras)
+            val camNameMap = buildCameraNameMap(cameras)
+            val cameraBars = AiDashboardDataUtils.buildCameraBars(
+                rawCounts = cams,
+                cameraNameMap = camNameMap,
+                allowedCameraUuidsLower = allowedUuidsLower,
+                barColor = vehicleColor,
+                unknownLabel = "Camera"
+            )
+            updateSection(seq) { state ->
+                state.copy(
+                    isCameraChartLoading = false,
+                    cameraNameMap = camNameMap.ifEmpty { state.cameraNameMap },
+                    cameraChartTitleVi = "Phân bổ sự kiện theo camera",
+                    cameraChartTitleEn = "Event Distribution by Camera",
+                    cameraChartIsDual = false,
+                    cameraChartBars = cameraBars
+                )
+            }
+            Pair(cams, allowedUuidsLower)
+        }
+
+        // Nhánh 4: 4 thẻ KPI phương tiện (Tổng lượt xe, Ô tô, Xe máy, Xe tải)
+        launch {
+            val (quickCounts, vehicleTypeBars) = vehicleTypeBarsDeferred.await()
             val breakdown = AiDashboardDataUtils.buildVehicleBreakdown(quickCounts)
-            val fallbackTotal = _uiState.value.primaryTrendValues.sumOf { it.toLong() }
-            val total = if (breakdown.total > 0L) breakdown.total else fallbackTotal
+            val total = if (isCameraRestricted) {
+                val (cams, allowedUuidsLower) = cameraResultDeferred.await()
+                if (allowedUuidsLower != null) {
+                    cams.sumOf { if (it.cameraUUID.trim().lowercase() in allowedUuidsLower) it.count.toLong().coerceAtLeast(0L) else 0L }
+                } else {
+                    cams.sumOf { it.count.toLong().coerceAtLeast(0L) }
+                }
+            } else {
+                val overviewTotal = AiDashboardDataUtils.extractOverviewEventCount(overviewJob.await(), serviceId, "sensor-vehicle-camera") ?: 0L
+                val trendSum = trendValuesDeferred.await().sumOf { it.toLong() }
+                val barsSum = vehicleTypeBars.sumOf { it.value }
+                maxOf(overviewTotal, breakdown.total, trendSum, barsSum)
+            }
+
+            val cars = vehicleTypeBars.firstOrNull { it.key == "car" }?.value ?: breakdown.cars
+            val motorbikes = vehicleTypeBars.firstOrNull { it.key == "motorbike" }?.value ?: breakdown.motorbikes
+            val trucks = vehicleTypeBars.firstOrNull { it.key == "truck" }?.value ?: breakdown.trucks
+
             val kpis = listOf(
                 DashboardKpiCardModel(
                     id = "veh_total",
-                    labelVi = "Tổng phương tiện",
+                    labelVi = "Tổng lượt xe",
                     labelEn = "Total Vehicles",
                     valueVi = AiDashboardDataUtils.formatGroupedNumber(total, false),
                     valueEn = AiDashboardDataUtils.formatGroupedNumber(total, true),
-                    accentColor = AiTypeHelper.getAiColor(module.sensorType),
+                    accentColor = BrandAccent,
                     icon = DashboardKpiIcon.TOTAL
                 ),
                 DashboardKpiCardModel(
                     id = "veh_cars",
                     labelVi = "Ô tô",
-                    labelEn = "Cars",
-                    valueVi = AiDashboardDataUtils.formatGroupedNumber(breakdown.cars, false),
-                    valueEn = AiDashboardDataUtils.formatGroupedNumber(breakdown.cars, true),
-                    accentColor = PurpleAccent,
+                    labelEn = "Car",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(cars, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(cars, true),
+                    accentColor = AiDashboardDataUtils.vehicleColorByLabelId(2, PurpleAccent),
                     icon = DashboardKpiIcon.CAR
-                ),
-                DashboardKpiCardModel(
-                    id = "veh_trucks",
-                    labelVi = "Xe tải",
-                    labelEn = "Trucks",
-                    valueVi = AiDashboardDataUtils.formatGroupedNumber(breakdown.trucks, false),
-                    valueEn = AiDashboardDataUtils.formatGroupedNumber(breakdown.trucks, true),
-                    accentColor = WarningOrange,
-                    icon = DashboardKpiIcon.TRUCK
                 ),
                 DashboardKpiCardModel(
                     id = "veh_motorbikes",
                     labelVi = "Xe máy",
-                    labelEn = "Motorbikes",
-                    valueVi = AiDashboardDataUtils.formatGroupedNumber(breakdown.motorbikes, false),
-                    valueEn = AiDashboardDataUtils.formatGroupedNumber(breakdown.motorbikes, true),
-                    accentColor = InfoSkyDeep,
+                    labelEn = "Motorbike",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(motorbikes, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(motorbikes, true),
+                    accentColor = AiDashboardDataUtils.vehicleColorByLabelId(3, OrangeDeep),
                     icon = DashboardKpiIcon.MOTORBIKE
+                ),
+                DashboardKpiCardModel(
+                    id = "veh_trucks",
+                    labelVi = "Xe tải",
+                    labelEn = "Truck",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(trucks, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(trucks, true),
+                    accentColor = AiDashboardDataUtils.vehicleColorByLabelId(7, ErrorRed),
+                    icon = DashboardKpiIcon.TRUCK
+                )
+            )
+            updateSection(seq) { state ->
+                state.copy(isKpiLoading = false, kpiCards = kpis)
+            }
+        }
+    }
+
+    /**
+     * Bảng điều hành Phát hiện Cháy & Khói (`FireSmoke`), khớp 100% `fire-smoke/DashboardPage.vue`:
+     * - 2 biểu đồ: Phân bổ sự kiện theo thời gian + Phân bổ sự kiện theo camera (gộp đúng `sensor-fire-camera` & `sensor-smoke-camera`).
+     * - 4 KPI: Tổng sự kiện, Cảnh báo lửa, Cảnh báo khói, Trạng thái (An toàn / Có cảnh báo trong 180s gần nhất).
+     */
+    private suspend fun streamFireSmokeDashboard(
+        seq: Long,
+        module: AiModuleOption,
+        fromMs: Long,
+        toMs: Long,
+        overviewFromMs: Long,
+        serviceId: Int?,
+        serviceIdParam: String?,
+        overviewServiceId: String,
+        buckets: DashboardChartBuckets,
+        camerasDeferred: Deferred<List<CameraModel>>?,
+        recentEventsDeferred: Deferred<List<EventData>>
+    ) = coroutineScope {
+        val fireColor = AiTypeHelper.getAiColor(module.sensorType)
+        val isCameraRestricted = UserPermissionManager.isCustomCameraPermission()
+
+        val fireStatsJob = async {
+            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-fire-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+        }
+        val smokeStatsJob = async {
+            safeApiCall { dashboardRepository.getVmsEventSummaryByTime(fromMs, toMs, "sensor-smoke-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+        }
+        val fireCamJob = async {
+            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-fire-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+        }
+        val smokeCamJob = async {
+            safeApiCall { dashboardRepository.getVmsEventCountByCamera(fromMs, toMs, "sensor-smoke-camera", null, serviceIdParam) }.getOrNull()?.body().orEmpty()
+        }
+        val fireOverviewJob = async {
+            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-fire-camera", null) }.getOrNull()?.body().orEmpty()
+        }
+        val smokeOverviewJob = async {
+            safeApiCall { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-smoke-camera", null) }.getOrNull()?.body().orEmpty()
+        }
+
+        // Nhánh 1: Biểu đồ xu hướng theo thời gian (gộp lửa + khói)
+        launch {
+            val mergedTrend = AiDashboardDataUtils.aggregateTrendSeries(
+                fireStatsJob.await() + smokeStatsJob.await(),
+                buckets
+            )
+            updateSection(seq) { state ->
+                state.copy(
+                    isTrendLoading = false,
+                    isSecondaryChartLoading = false,
+                    trendMode = DashboardTrendMode.SINGLE_AREA_LINE,
+                    trendLabels = buckets.labels,
+                    isHourlyTrend = buckets.isHourly,
+                    primaryTrendValues = mergedTrend,
+                    secondaryTrendValues = emptyList(),
+                    primaryTrendColor = fireColor,
+                    trendTitleVi = "Phân bổ sự kiện theo thời gian",
+                    trendTitleEn = "Event Distribution Over Time",
+                    secondaryChartType = DashboardSecondaryChartType.NONE,
+                    secondaryChartTitleVi = "",
+                    secondaryChartTitleEn = "",
+                    secondaryChartBars = emptyList(),
+                    faceGroupRecognitionEntries = emptyList()
+                )
+            }
+        }
+
+        // Nhánh 2: Biểu đồ phân bổ theo camera (gộp lửa + khói)
+        val cameraResultDeferred = async {
+            val fireCams = fireCamJob.await()
+            val smokeCams = smokeCamJob.await()
+            val cameras = resolveCameras(camerasDeferred)
+            val allowedUuidsLower = UserPermissionManager.buildAllowedCameraUuids(cameras)
+            val camNameMap = buildCameraNameMap(cameras)
+            val cameraBars = AiDashboardDataUtils.buildCameraBars(
+                rawCounts = fireCams + smokeCams,
+                cameraNameMap = camNameMap,
+                allowedCameraUuidsLower = allowedUuidsLower,
+                barColor = fireColor,
+                unknownLabel = "Camera"
+            )
+            updateSection(seq) { state ->
+                state.copy(
+                    isCameraChartLoading = false,
+                    cameraNameMap = camNameMap.ifEmpty { state.cameraNameMap },
+                    cameraChartTitleVi = "Phân bổ sự kiện theo camera",
+                    cameraChartTitleEn = "Event Distribution by Camera",
+                    cameraChartIsDual = false,
+                    cameraChartBars = cameraBars
+                )
+            }
+            Triple(fireCams, smokeCams, allowedUuidsLower)
+        }
+
+        // Nhánh 3: 4 thẻ KPI Cháy & Khói
+        launch {
+            val fireCount: Long
+            val smokeCount: Long
+            if (isCameraRestricted) {
+                val (fireCams, smokeCams, allowedUuidsLower) = cameraResultDeferred.await()
+                fireCount = if (allowedUuidsLower != null) {
+                    fireCams.sumOf { if (it.cameraUUID.trim().lowercase() in allowedUuidsLower) it.count.toLong().coerceAtLeast(0L) else 0L }
+                } else {
+                    fireCams.sumOf { it.count.toLong().coerceAtLeast(0L) }
+                }
+                smokeCount = if (allowedUuidsLower != null) {
+                    smokeCams.sumOf { if (it.cameraUUID.trim().lowercase() in allowedUuidsLower) it.count.toLong().coerceAtLeast(0L) else 0L }
+                } else {
+                    smokeCams.sumOf { it.count.toLong().coerceAtLeast(0L) }
+                }
+            } else {
+                fireCount = AiDashboardDataUtils.extractOverviewEventCount(fireOverviewJob.await(), serviceId, "sensor-fire-camera")
+                    ?: fireCamJob.await().sumOf { it.count.toLong().coerceAtLeast(0L) }
+                smokeCount = AiDashboardDataUtils.extractOverviewEventCount(smokeOverviewJob.await(), serviceId, "sensor-smoke-camera")
+                    ?: smokeCamJob.await().sumOf { it.count.toLong().coerceAtLeast(0L) }
+            }
+            val totalCount = fireCount + smokeCount
+            val nowSec = System.currentTimeMillis() / 1000L
+            val hasRecentAlert = recentEventsDeferred.await().any { ev ->
+                val rawTime = ev.time
+                val evSec = if (rawTime > 100_000_000_000.0) (rawTime / 1000.0).toLong() else rawTime.toLong()
+                evSec > 0L && (nowSec - evSec) in 0L..180L
+            }
+
+            val kpis = listOf(
+                DashboardKpiCardModel(
+                    id = "fire_total",
+                    labelVi = "Tổng sự kiện",
+                    labelEn = "Total Events",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(totalCount, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(totalCount, true),
+                    accentColor = BrandAccent,
+                    icon = DashboardKpiIcon.TOTAL
+                ),
+                DashboardKpiCardModel(
+                    id = "fire_alerts",
+                    labelVi = "Cảnh báo lửa",
+                    labelEn = "Fire Alerts",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(fireCount, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(fireCount, true),
+                    accentColor = ErrorRed,
+                    icon = DashboardKpiIcon.FLAME
+                ),
+                DashboardKpiCardModel(
+                    id = "smoke_alerts",
+                    labelVi = "Cảnh báo khói",
+                    labelEn = "Smoke Alerts",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(smokeCount, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(smokeCount, true),
+                    accentColor = WarningOrange,
+                    icon = DashboardKpiIcon.ALERT
+                ),
+                DashboardKpiCardModel(
+                    id = "fire_status",
+                    labelVi = "Trạng thái",
+                    labelEn = "Status",
+                    valueVi = if (hasRecentAlert) "Có cảnh báo" else "An toàn",
+                    valueEn = if (hasRecentAlert) "Alert Active" else "Safe",
+                    accentColor = if (hasRecentAlert) ErrorRed else SuccessGreen,
+                    icon = if (hasRecentAlert) DashboardKpiIcon.SHIELD_ALERT else DashboardKpiIcon.SHIELD_CHECK
                 )
             )
             updateSection(seq) { state ->

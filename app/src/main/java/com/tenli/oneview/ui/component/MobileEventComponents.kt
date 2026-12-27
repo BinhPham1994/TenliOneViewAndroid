@@ -1177,7 +1177,7 @@ fun ActiveFilterChipsRow(
                         modifier = Modifier
                             .heightIn(min = spacing.space32)
                             .clip(pillShape)
-                            .background(colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.11f))
+                            .background(colors.accent)
                             .clickable(onClick = chip.onRemove)
                             .padding(
                                 start = spacing.space10,
@@ -1192,7 +1192,7 @@ fun ActiveFilterChipsRow(
                             text = chip.label,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.activeContent,
+                            color = colors.onAccent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.widthIn(max = 180.dp)
@@ -1201,13 +1201,13 @@ fun ActiveFilterChipsRow(
                             modifier = Modifier
                                 .size(spacing.space20)
                                 .clip(CircleShape)
-                                .background(colors.accent.copy(alpha = if (colors.isDark) 0.24f else 0.14f)),
+                                .background(colors.onAccent.copy(alpha = 0.22f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = LucideIcons.X,
                                 contentDescription = if (isEn) "Remove filter ${chip.label}" else "Bỏ lọc ${chip.label}",
-                                tint = colors.activeContent,
+                                tint = colors.onAccent,
                                 modifier = Modifier.size(spacing.iconTiny)
                             )
                         }

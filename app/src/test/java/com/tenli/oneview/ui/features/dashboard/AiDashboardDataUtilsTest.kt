@@ -4,8 +4,10 @@ import androidx.compose.ui.graphics.Color
 import com.tenli.oneview.model.network.BsProfileGroupConfig
 import com.tenli.oneview.model.network.BsProfileGroupConfigUi
 import com.tenli.oneview.model.network.BsProfileGroupModel
+import com.tenli.oneview.model.network.BsProfileModel
 import com.tenli.oneview.model.network.EventProfileGroupCountModel
 import com.tenli.oneview.model.network.EventProfileGroupRecursiveCount
+import com.tenli.oneview.model.network.UniformCountByLabelModel
 import com.tenli.oneview.model.network.VehicleCountByPrefixModel
 import com.tenli.oneview.model.network.VehicleQuickCountModel
 import com.tenli.oneview.model.network.VmsEventCountByCameraModel
@@ -115,7 +117,7 @@ class AiDashboardDataUtilsTest {
     }
 
     @Test
-    fun cameraBarsAndFaceGroupBars_respectPermissionsAndSortDescending() {
+    fun cameraBars_respectPermissionsAndSortDescending() {
         val rawCams = listOf(
             VmsEventCountByCameraModel("cam-a", 12.0),
             VmsEventCountByCameraModel("cam-b", 30.0),
@@ -146,34 +148,187 @@ class AiDashboardDataUtilsTest {
         assertEquals(1, dual.size)
         assertEquals(14L, dual[0].value)
         assertEquals(11L, dual[0].secondaryValue)
+    }
 
-        val groups = listOf(
-            BsProfileGroupModel(
-                id = 1,
-                uuid = "g-vip",
-                name = "VIP",
-                config = BsProfileGroupConfig(ui = BsProfileGroupConfigUi(color = "#10B981"))
+    @Test
+    fun vehicleTypeBarsAndNumericBreakdown_matchTenliOneViewVehicleEvent() {
+        val raw = listOf(
+            VehicleQuickCountModel(label = "all", count = 100.0),
+            VehicleQuickCountModel(label = "total", count = 100.0),
+            VehicleQuickCountModel(label = "2", count = 30.0), // car
+            VehicleQuickCountModel(label = "car", count = 10.0), // merged into car => 40
+            VehicleQuickCountModel(label = "3", count = 20.0), // motorbike
+            VehicleQuickCountModel(label = "4", count = 15.0), // person-motorbike -> motorbike
+            VehicleQuickCountModel(label = "motobike", count = 5.0), // alias -> motorbike => 40
+            VehicleQuickCountModel(label = "7", count = 12.0), // truck
+            VehicleQuickCountModel(label = "5", count = 3.0), // bus
+            VehicleQuickCountModel(label = "xe buýt", count = 2.0), // bus => 5
+            VehicleQuickCountModel(label = "6", count = 4.0), // person-bicycle -> bicycle
+            VehicleQuickCountModel(label = "8", count = 2.0), // excavator
+            VehicleQuickCountModel(label = "unknown", count = 1.0),
+            VehicleQuickCountModel(label = "", count = 1.0), // merged into __unknown__ => 2
+            VehicleQuickCountModel(label = "1", count = 0.0) // ignored (<= 0)
+        )
+
+        val bars = AiDashboardDataUtils.buildVehicleTypeBars(raw)
+        assertEquals(7, bars.size)
+
+        // Tie on count=40 broken by labelId: car (2) before motorbike (3)
+        assertEquals("car", bars[0].key)
+        assertEquals("Ô tô", bars[0].label)
+        assertEquals("Car", bars[0].labelEn)
+        assertEquals(40L, bars[0].value)
+        assertEquals(Color(0xFF9333EA), bars[0].color)
+
+        assertEquals("motorbike", bars[1].key)
+        assertEquals("Xe máy", bars[1].label)
+        assertEquals("Motorbike", bars[1].labelEn)
+        assertEquals(40L, bars[1].value)
+        assertEquals(Color(0xFFC84B11), bars[1].color)
+
+        assertEquals("truck", bars[2].key)
+        assertEquals(12L, bars[2].value)
+        assertEquals(Color(0xFFC81E3A), bars[2].color)
+
+        assertEquals("bus", bars[3].key)
+        assertEquals(5L, bars[3].value)
+        assertEquals(Color(0xFFDB2777), bars[3].color)
+
+        assertEquals("bicycle", bars[4].key)
+        assertEquals(4L, bars[4].value)
+        assertEquals(Color(0xFF15803D), bars[4].color)
+
+        // Tie on count=2: known excavator (labelId=8) before unknown (labelId=null)
+        assertEquals("excavator", bars[5].key)
+        assertEquals(2L, bars[5].value)
+        assertEquals(Color(0xFFA16207), bars[5].color)
+
+        assertEquals("__unknown__", bars[6].key)
+        assertEquals("Không xác định", bars[6].label)
+        assertEquals("Unknown", bars[6].labelEn)
+        assertEquals(2L, bars[6].value)
+
+        // Numeric labels also counted in buildVehicleBreakdown
+        val breakdown = AiDashboardDataUtils.buildVehicleBreakdown(
+            listOf(
+                VehicleQuickCountModel(label = "2", count = 18.0),
+                VehicleQuickCountModel(label = "3", count = 22.0),
+                VehicleQuickCountModel(label = "4", count = 8.0),
+                VehicleQuickCountModel(label = "7", count = 5.0)
             )
         )
+        assertEquals(53L, breakdown.total)
+        assertEquals(18L, breakdown.cars)
+        assertEquals(30L, breakdown.motorbikes)
+        assertEquals(5L, breakdown.trucks)
+    }
+
+    @Test
+    fun faceGroupRecognitionEntries_drillDownSingleEmptyRootAndClampIdentified() {
+        val defaultGroup = BsProfileGroupModel(id = 0, uuid = "g-default", name = "default")
+        val rootGroup = BsProfileGroupModel(
+            id = 1,
+            uuid = "g-root",
+            name = "Công ty",
+            config = BsProfileGroupConfig(ui = BsProfileGroupConfigUi(color = "#10B981"))
+        )
+        val childA = BsProfileGroupModel(
+            id = 2,
+            uuid = "g-a",
+            name = "Phòng Kỹ thuật",
+            parentUuid = "g-root",
+            config = BsProfileGroupConfig(ui = BsProfileGroupConfigUi(color = "#3B82F6"))
+        )
+        val childB = BsProfileGroupModel(
+            id = 3,
+            uuid = "g-b",
+            name = "Phòng Kinh doanh",
+            parentUuid = "g-root" // inherits parent color #10B981
+        )
+        val grandChildB = BsProfileGroupModel(
+            id = 4,
+            uuid = "g-b-sub",
+            name = "Team Bắc",
+            parentUuid = "g-b"
+        )
+
+        val profiles = listOf(
+            BsProfileModel(id = 101, name = "A1", groups = listOf(childA)),
+            BsProfileModel(id = 102, name = "A2", groups = listOf(childA)),
+            BsProfileModel(id = 103, name = "A3", groupIds = listOf(2)),
+            BsProfileModel(id = 104, name = "B1", groups = listOf(childB)),
+            BsProfileModel(id = 105, name = "B2", groups = listOf(grandChildB))
+        )
+
         val groupCounts = listOf(
             EventProfileGroupCountModel(
-                groupId = 1,
-                groupUuid = "g-vip",
-                count = 4.0,
-                recursive = EventProfileGroupRecursiveCount(count = 18.0, pcount = 6.0)
+                groupId = 2,
+                groupUuid = "g-a",
+                count = 10.0,
+                recursive = EventProfileGroupRecursiveCount(count = 10.0, pcount = 2.0)
+            ),
+            EventProfileGroupCountModel(
+                groupId = 3,
+                groupUuid = "g-b",
+                count = 5.0,
+                recursive = EventProfileGroupRecursiveCount(count = 5.0, pcount = 5.0) // exceeds total=2, must clamp
             )
         )
-        val faceBars = AiDashboardDataUtils.buildFaceGroupBars(
+
+        val entries = AiDashboardDataUtils.buildFaceGroupRecognitionEntries(
             groupCounts = groupCounts,
-            profileGroups = groups,
-            strangerCount = 25L,
-            isEn = false
+            profileGroups = listOf(defaultGroup, rootGroup, childA, childB, grandChildB),
+            profiles = profiles,
+            fallbackColor = Color.Gray
         )
-        assertEquals(2, faceBars.size)
-        assertEquals("Người lạ", faceBars[0].label)
-        assertEquals(25L, faceBars[0].value)
-        assertEquals("VIP", faceBars[1].label)
-        assertEquals(18L, faceBars[1].value)
+
+        // Single empty root drills down to childA and childB (excludes default)
+        assertEquals(2, entries.size)
+        assertEquals("Phòng Kỹ thuật", entries[0].name)
+        assertEquals(3, entries[0].total)
+        assertEquals(2, entries[0].identified)
+        assertEquals(1, entries[0].unidentified)
+        assertEquals(Color(0xFF3B82F6), entries[0].color)
+
+        assertEquals("Phòng Kinh doanh", entries[1].name)
+        assertEquals(2, entries[1].total) // includes grandChildB profile
+        assertEquals(2, entries[1].identified) // clamped to total
+        assertEquals(0, entries[1].unidentified)
+        assertEquals(Color(0xFF10B981), entries[1].color) // inherited from rootGroup
+
+        // If root itself has a direct profile, do NOT drill down
+        val profilesWithDirectRoot = profiles + BsProfileModel(id = 106, name = "CEO", groups = listOf(rootGroup))
+        val nonDrilled = AiDashboardDataUtils.buildFaceGroupRecognitionEntries(
+            groupCounts = listOf(
+                EventProfileGroupCountModel(
+                    groupId = 1,
+                    groupUuid = "g-root",
+                    recursive = EventProfileGroupRecursiveCount(count = 20.0, pcount = 4.0)
+                )
+            ),
+            profileGroups = listOf(defaultGroup, rootGroup, childA, childB, grandChildB),
+            profiles = profilesWithDirectRoot,
+            fallbackColor = Color.Gray
+        )
+        assertEquals(1, nonDrilled.size)
+        assertEquals("Công ty", nonDrilled[0].name)
+        assertEquals(6, nonDrilled[0].total)
+        assertEquals(4, nonDrilled[0].identified)
+        assertEquals(2, nonDrilled[0].unidentified)
+    }
+
+    @Test
+    fun uniformKpiCounts_parsesStandardAndVariantLabels() {
+        val counts = AiDashboardDataUtils.buildUniformKpiCounts(
+            listOf(
+                UniformCountByLabelModel(label = "all", count = 88.0),
+                UniformCountByLabelModel(label = "noUniform", count = 12.0),
+                UniformCountByLabelModel(label = "no_mask", count = 7.0)
+            )
+        )
+        assertEquals(88L, counts.total)
+        assertEquals(12L, counts.noUniform)
+        assertEquals(7L, counts.noMask)
     }
 
     @Test
