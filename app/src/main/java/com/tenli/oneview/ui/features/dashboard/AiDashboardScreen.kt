@@ -595,6 +595,7 @@ private fun DashboardKpiCard(
         DashboardKpiIcon.TOTAL -> LucideIcons.BarChart2
         DashboardKpiIcon.MORNING_PEAK -> LucideIcons.Sunrise
         DashboardKpiIcon.AFTERNOON_PEAK -> LucideIcons.Sunset
+        DashboardKpiIcon.EVENING_PEAK -> LucideIcons.Moon
         DashboardKpiIcon.ACTIVE_CAMERAS -> LucideIcons.Video
         DashboardKpiIcon.CAR, DashboardKpiIcon.TRUCK, DashboardKpiIcon.MOTORBIKE -> LucideIcons.Car
         DashboardKpiIcon.USERS -> LucideIcons.Users

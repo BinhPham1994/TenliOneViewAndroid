@@ -13,6 +13,7 @@ enum class DashboardKpiIcon {
     TOTAL,
     MORNING_PEAK,
     AFTERNOON_PEAK,
+    EVENING_PEAK,
     ACTIVE_CAMERAS,
     CAR,
     TRUCK,

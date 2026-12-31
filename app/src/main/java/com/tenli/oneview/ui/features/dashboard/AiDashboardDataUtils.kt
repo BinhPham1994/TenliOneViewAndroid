@@ -33,6 +33,13 @@ data class DashboardPeakHours(
 )
 
 @Immutable
+data class DashboardDayPeriodPeakHours(
+    val morningPeak: String,
+    val afternoonPeak: String,
+    val eveningPeak: String
+)
+
+@Immutable
 data class DashboardBarEntry(
     val key: String,
     val label: String,
@@ -404,6 +411,60 @@ object AiDashboardDataUtils {
         return DashboardPeakHours(morningPeak = mPeak, afternoonPeak = aPeak)
     }
 
+    /**
+     * Tính giờ cao điểm theo 3 khung giờ trong ngày (khớp `getDayPeriodPeakHours` của `tenli-oneview`):
+     * - Buổi sáng: 00:00 – 11:59
+     * - Buổi chiều: 12:00 – 17:59
+     * - Buổi tối: 18:00 – 23:59
+     */
+    fun computeDayPeriodPeakHours(
+        trendCounts: List<Int>,
+        isHourly: Boolean,
+        isEn: Boolean
+    ): DashboardDayPeriodPeakHours {
+        if (!isHourly) {
+            val dailyOnly = if (isEn) "Daily only" else "Chỉ tính theo ngày"
+            return DashboardDayPeriodPeakHours(
+                morningPeak = dailyOnly,
+                afternoonPeak = dailyOnly,
+                eveningPeak = dailyOnly
+            )
+        }
+
+        var mMax = 0
+        var mPeak = "--:--"
+        for (h in 0 until minOf(12, trendCounts.size)) {
+            if (trendCounts[h] > mMax) {
+                mMax = trendCounts[h]
+                mPeak = "%02d:00".format(Locale.US, h)
+            }
+        }
+
+        var aMax = 0
+        var aPeak = "--:--"
+        for (h in 12 until minOf(18, trendCounts.size)) {
+            if (trendCounts[h] > aMax) {
+                aMax = trendCounts[h]
+                aPeak = "%02d:00".format(Locale.US, h)
+            }
+        }
+
+        var eMax = 0
+        var ePeak = "--:--"
+        for (h in 18 until minOf(24, trendCounts.size)) {
+            if (trendCounts[h] > eMax) {
+                eMax = trendCounts[h]
+                ePeak = "%02d:00".format(Locale.US, h)
+            }
+        }
+
+        return DashboardDayPeriodPeakHours(
+            morningPeak = mPeak,
+            afternoonPeak = aPeak,
+            eveningPeak = ePeak
+        )
+    }
+
     /** Trích xuất tổng sự kiện từ `count-overview`, khớp `useAiDashboard.ts -> totalEventCount`. */
     fun extractOverviewEventCount(
         overview: List<VmsCountOverviewModel>,
@@ -513,7 +574,7 @@ object AiDashboardDataUtils {
             .take(limit)
     }
 
-    /** Tổng hợp KPI phương tiện (LPR / VehicleRecognition) từ `vehical/count-by-label`. */
+    /** Tổng hợp KPI phương tiện (`VehicleRecognition`) từ `vehical/count-by-label`. */
     fun buildVehicleBreakdown(items: List<VehicleQuickCountModel>): VehicleBreakdownCounts {
         var total = 0L
         var cars = 0L
@@ -547,6 +608,27 @@ object AiDashboardDataUtils {
             trucks = trucks,
             motorbikes = motorbikes
         )
+    }
+
+    /**
+     * Tính tổng lượt xe cho thẻ KPI `lpr.total_vehicles` khớp `lpr/DashboardPage.vue` của `tenli-oneview`:
+     * ưu tiên mục `all` từ `vehical/count-by-label`, nếu không có thì ưu tiên tổng chuỗi biểu đồ theo thời gian,
+     * rồi mới cộng các mục quickCount và cuối cùng dự phòng theo `count-overview`.
+     */
+    fun resolveLprTotalVehicles(
+        quickCounts: List<VehicleQuickCountModel>,
+        trendCounts: List<Int>,
+        overviewTotal: Long = 0L
+    ): Long {
+        val allItem = quickCounts.firstOrNull { it.label.trim().lowercase() == "all" }
+        if (allItem != null) {
+            return allItem.count.toLong().coerceAtLeast(0L)
+        }
+        val seriesSum = trendCounts.sumOf { it.toLong().coerceAtLeast(0L) }
+        if (seriesSum > 0L) return seriesSum
+        val quickCountSum = quickCounts.sumOf { it.count.toLong().coerceAtLeast(0L) }
+        if (quickCountSum > 0L) return quickCountSum
+        return overviewTotal.coerceAtLeast(0L)
     }
 
     /**

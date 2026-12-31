@@ -29,6 +29,7 @@ import com.tenli.oneview.ui.theme.InfoSkyDeep
 import com.tenli.oneview.ui.theme.OrangeDeep
 import com.tenli.oneview.ui.theme.PurpleAccent
 import com.tenli.oneview.ui.theme.SuccessGreen
+import com.tenli.oneview.ui.theme.VioletAccent
 import com.tenli.oneview.ui.theme.WarningOrange
 import com.tenli.oneview.ui.utils.AiModuleOption
 import com.tenli.oneview.ui.utils.AiTypeHelper
@@ -1487,76 +1488,32 @@ class AiDashboardViewModel(
             trackedApiList(seq) { dashboardRepository.getVmsCountOverview(overviewServiceId, overviewFromMs, toMs, "sensor-license-plate", null) }
         }
 
-        val totalVehiclesDeferred = async {
-            val quickCounts = quickCountJob.await()
-            val overview = overviewJob.await()
-            val breakdown = AiDashboardDataUtils.buildVehicleBreakdown(quickCounts)
-            val total = if (breakdown.total > 0L) {
-                breakdown.total
-            } else {
-                AiDashboardDataUtils.extractOverviewEventCount(overview, serviceId, "sensor-license-plate") ?: 0L
-            }
-            breakdown to total
-        }
-
-        // Nhánh 1: KPI 4 thẻ (~60-75ms)
-        launch {
-            val (vehicleBreakdown, totalVehicles) = totalVehiclesDeferred.await()
-            val kpis = listOf(
-                DashboardKpiCardModel(
-                    id = "lpr_total",
-                    labelVi = "Tổng số xe",
-                    labelEn = "Total Vehicles",
-                    valueVi = AiDashboardDataUtils.formatGroupedNumber(totalVehicles, false),
-                    valueEn = AiDashboardDataUtils.formatGroupedNumber(totalVehicles, true),
-                    accentColor = BrandAccent,
-                    icon = DashboardKpiIcon.TOTAL
-                ),
-                DashboardKpiCardModel(
-                    id = "lpr_cars",
-                    labelVi = "Ô tô",
-                    labelEn = "Cars",
-                    valueVi = AiDashboardDataUtils.formatGroupedNumber(vehicleBreakdown.cars, false),
-                    valueEn = AiDashboardDataUtils.formatGroupedNumber(vehicleBreakdown.cars, true),
-                    accentColor = PurpleAccent,
-                    icon = DashboardKpiIcon.CAR
-                ),
-                DashboardKpiCardModel(
-                    id = "lpr_trucks",
-                    labelVi = "Xe tải",
-                    labelEn = "Trucks",
-                    valueVi = AiDashboardDataUtils.formatGroupedNumber(vehicleBreakdown.trucks, false),
-                    valueEn = AiDashboardDataUtils.formatGroupedNumber(vehicleBreakdown.trucks, true),
-                    accentColor = WarningOrange,
-                    icon = DashboardKpiIcon.TRUCK
-                ),
-                DashboardKpiCardModel(
-                    id = "lpr_motorbikes",
-                    labelVi = "Xe máy",
-                    labelEn = "Motorbikes",
-                    valueVi = AiDashboardDataUtils.formatGroupedNumber(vehicleBreakdown.motorbikes, false),
-                    valueEn = AiDashboardDataUtils.formatGroupedNumber(vehicleBreakdown.motorbikes, true),
-                    accentColor = InfoSkyDeep,
-                    icon = DashboardKpiIcon.MOTORBIKE
-                )
-            )
-            updateSection(seq) { state ->
-                state.copy(isKpiLoading = false, kpiCards = kpis)
-            }
-        }
-
-        // Nhánh 2: Biểu đồ lưu lượng xe theo thời gian (~31ms, chỉ fallback nếu có xe nhưng `vms-event` rỗng)
-        launch {
+        val trendValuesDeferred = async {
             var stats = vmsTrendJob.await()
             if (stats.isEmpty()) {
-                val (_, knownTotal) = totalVehiclesDeferred.await()
+                val quickCounts = quickCountJob.await()
+                val overview = overviewJob.await()
+                val knownTotal = AiDashboardDataUtils.resolveLprTotalVehicles(
+                    quickCounts = quickCounts,
+                    trendCounts = emptyList(),
+                    overviewTotal = AiDashboardDataUtils.extractOverviewEventCount(
+                        overview,
+                        serviceId,
+                        "sensor-license-plate"
+                    ) ?: 0L
+                )
                 if (knownTotal > 0L) {
                     stats = safeApiCall {
                         dashboardRepository.getVehicleSummaryByTime(fromMs, toMs, serviceIdParam)
                     }.getOrNull()?.body().orEmpty()
                 }
             }
-            val trendValues = AiDashboardDataUtils.aggregateTrendSeries(stats, buckets)
+            AiDashboardDataUtils.aggregateTrendSeries(stats, buckets)
+        }
+
+        // Nhánh 1: Biểu đồ lưu lượng xe theo thời gian (~31ms, chỉ fallback nếu có xe nhưng `vms-event` rỗng)
+        launch {
+            val trendValues = trendValuesDeferred.await()
             updateSection(seq) { state ->
                 state.copy(
                     isTrendLoading = false,
@@ -1570,21 +1527,65 @@ class AiDashboardViewModel(
                     trendTitleEn = "Event Distribution over Time"
                 )
             }
-            // Nếu tổng KPI ban đầu bằng 0 nhưng chuỗi xu hướng có dữ liệu, bổ sung tổng số xe
-            val trendSum = trendValues.sumOf { it.toLong() }
-            if (trendSum > 0L) {
-                val (_, knownTotal) = totalVehiclesDeferred.await()
-                if (knownTotal <= 0L) {
-                    val viVal = AiDashboardDataUtils.formatGroupedNumber(trendSum, false)
-                    val enVal = AiDashboardDataUtils.formatGroupedNumber(trendSum, true)
-                    updateSection(seq) { state ->
-                        state.copy(
-                            kpiCards = state.kpiCards.map { card ->
-                                if (card.id == "lpr_total") card.copy(valueVi = viVal, valueEn = enVal) else card
-                            }
-                        )
-                    }
-                }
+        }
+
+        // Nhánh 2: KPI 4 thẻ khớp `lpr/DashboardPage.vue` (Tổng lượt xe + 3 khung giờ cao điểm sáng/chiều/tối)
+        launch {
+            val trendValues = trendValuesDeferred.await()
+            val quickCounts = quickCountJob.await()
+            val overview = overviewJob.await()
+            val overviewTotal = AiDashboardDataUtils.extractOverviewEventCount(
+                overview,
+                serviceId,
+                "sensor-license-plate"
+            ) ?: 0L
+            val totalVehicles = AiDashboardDataUtils.resolveLprTotalVehicles(
+                quickCounts = quickCounts,
+                trendCounts = trendValues,
+                overviewTotal = overviewTotal
+            )
+            val peakVi = AiDashboardDataUtils.computeDayPeriodPeakHours(trendValues, buckets.isHourly, isEn = false)
+            val peakEn = AiDashboardDataUtils.computeDayPeriodPeakHours(trendValues, buckets.isHourly, isEn = true)
+            val kpis = listOf(
+                DashboardKpiCardModel(
+                    id = "lpr_total",
+                    labelVi = "Tổng lượt xe",
+                    labelEn = "Total Vehicles",
+                    valueVi = AiDashboardDataUtils.formatGroupedNumber(totalVehicles, false),
+                    valueEn = AiDashboardDataUtils.formatGroupedNumber(totalVehicles, true),
+                    accentColor = BrandAccent,
+                    icon = DashboardKpiIcon.TOTAL
+                ),
+                DashboardKpiCardModel(
+                    id = "lpr_morning_peak",
+                    labelVi = "Cao điểm sáng",
+                    labelEn = "Morning Peak",
+                    valueVi = peakVi.morningPeak,
+                    valueEn = peakEn.morningPeak,
+                    accentColor = WarningOrange,
+                    icon = DashboardKpiIcon.MORNING_PEAK
+                ),
+                DashboardKpiCardModel(
+                    id = "lpr_afternoon_peak",
+                    labelVi = "Cao điểm chiều",
+                    labelEn = "Afternoon Peak",
+                    valueVi = peakVi.afternoonPeak,
+                    valueEn = peakEn.afternoonPeak,
+                    accentColor = OrangeDeep,
+                    icon = DashboardKpiIcon.AFTERNOON_PEAK
+                ),
+                DashboardKpiCardModel(
+                    id = "lpr_evening_peak",
+                    labelVi = "Cao điểm tối",
+                    labelEn = "Evening Peak",
+                    valueVi = peakVi.eveningPeak,
+                    valueEn = peakEn.eveningPeak,
+                    accentColor = VioletAccent,
+                    icon = DashboardKpiIcon.EVENING_PEAK
+                )
+            )
+            updateSection(seq) { state ->
+                state.copy(isKpiLoading = false, kpiCards = kpis)
             }
         }
 

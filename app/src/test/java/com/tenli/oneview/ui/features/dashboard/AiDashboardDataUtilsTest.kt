@@ -60,6 +60,86 @@ class AiDashboardDataUtilsTest {
     }
 
     @Test
+    fun dayPeriodPeakHours_matchTenliOneViewLprLogic() {
+        val counts = MutableList(24) { 0 }.apply {
+            this[7] = 14
+            this[11] = 14 // tie with 07:00 -> earlier hour 07:00 wins
+            this[12] = 10
+            this[17] = 22 // afternoon boundary: 12:00..17:59
+            this[18] = 30 // evening boundary: 18:00..23:59 (must NOT affect afternoon)
+            this[21] = 25
+        }
+        val peaks = AiDashboardDataUtils.computeDayPeriodPeakHours(counts, isHourly = true, isEn = false)
+        assertEquals("07:00", peaks.morningPeak)
+        assertEquals("17:00", peaks.afternoonPeak)
+        assertEquals("18:00", peaks.eveningPeak)
+
+        val morningOnly = MutableList(24) { 0 }.apply { this[9] = 5 }
+        val partial = AiDashboardDataUtils.computeDayPeriodPeakHours(morningOnly, isHourly = true, isEn = true)
+        assertEquals("09:00", partial.morningPeak)
+        assertEquals("--:--", partial.afternoonPeak)
+        assertEquals("--:--", partial.eveningPeak)
+
+        val multiDayVi = AiDashboardDataUtils.computeDayPeriodPeakHours(counts, isHourly = false, isEn = false)
+        assertEquals("Chỉ tính theo ngày", multiDayVi.morningPeak)
+        assertEquals("Chỉ tính theo ngày", multiDayVi.afternoonPeak)
+        assertEquals("Chỉ tính theo ngày", multiDayVi.eveningPeak)
+
+        val multiDayEn = AiDashboardDataUtils.computeDayPeriodPeakHours(counts, isHourly = false, isEn = true)
+        assertEquals("Daily only", multiDayEn.morningPeak)
+        assertEquals("Daily only", multiDayEn.afternoonPeak)
+        assertEquals("Daily only", multiDayEn.eveningPeak)
+    }
+
+    @Test
+    fun resolveLprTotalVehicles_matchesTenliOneViewPrecedence() {
+        val withAll = listOf(
+            VehicleQuickCountModel(label = "all", count = 128.0),
+            VehicleQuickCountModel(label = "car", count = 50.0)
+        )
+        assertEquals(
+            128L,
+            AiDashboardDataUtils.resolveLprTotalVehicles(
+                quickCounts = withAll,
+                trendCounts = listOf(10, 20, 30),
+                overviewTotal = 99L
+            )
+        )
+
+        val withoutAll = listOf(
+            VehicleQuickCountModel(label = "car", count = 30.0),
+            VehicleQuickCountModel(label = "motorbike", count = 20.0)
+        )
+        // Without "all", prefer trend sum if > 0
+        assertEquals(
+            60L,
+            AiDashboardDataUtils.resolveLprTotalVehicles(
+                quickCounts = withoutAll,
+                trendCounts = listOf(10, 20, 30),
+                overviewTotal = 99L
+            )
+        )
+        // If trend sum == 0, fall back to sum of quickCounts
+        assertEquals(
+            50L,
+            AiDashboardDataUtils.resolveLprTotalVehicles(
+                quickCounts = withoutAll,
+                trendCounts = listOf(0, 0, 0),
+                overviewTotal = 99L
+            )
+        )
+        // If both quickCounts and trend are empty, fall back to overviewTotal
+        assertEquals(
+            99L,
+            AiDashboardDataUtils.resolveLprTotalVehicles(
+                quickCounts = emptyList(),
+                trendCounts = emptyList(),
+                overviewTotal = 99L
+            )
+        )
+    }
+
+    @Test
     fun dailyBucketsAndAggregation_groupByDateCorrectly() {
         val cal = Calendar.getInstance().apply {
             set(2026, Calendar.DECEMBER, 20, 0, 0, 0)

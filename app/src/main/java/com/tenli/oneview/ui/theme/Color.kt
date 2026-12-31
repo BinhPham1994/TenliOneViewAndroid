@@ -50,8 +50,8 @@ val Slate700 = Color(0xFF334155)
 val Slate800 = Color(0xFF1E293B)
 val Slate900 = Color(0xFF0F172A)
 
-// --- NỀN (BACKGROUND) LIGHT (Cloned from tenli-oneview html:not(.dark)) ---
-val BackgroundLight = Color(0xFFE8E8ED)    // --color-bg / --color-bg-layout (#E8E8ED)
+// --- NỀN (BACKGROUND) LIGHT ---
+val BackgroundLight = Color(0xFFF2F2F7)    // iOS systemGroupedBackground (#F2F2F7)
 val SurfaceLight = Color(0xFFFFFFFF)       // --color-bg-elevated / --color-bg-surface (#FFFFFF)
 val SurfaceSubtleLight = Color(0xFFEDF0F5) // --color-bg-subtle (#EDF0F5)
 val SurfaceVariant = Color(0xFFF2F2F7)     // --color-bg-hover (#F2F2F7)
