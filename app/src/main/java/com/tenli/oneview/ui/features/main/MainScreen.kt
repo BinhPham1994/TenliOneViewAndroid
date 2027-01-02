@@ -432,6 +432,25 @@ fun MainScreen(
         homeViewModel.setHomeTabActive(isHomeActive)
     }
 
+    // Khi mở màn Chi tiết sự kiện (hoặc màn phủ toàn màn hình khác), khôi phục sẵn trạng thái hiện menu bottom
+    // trong lúc MainScreen đang bị che phủ để khi đóng / vuốt xuống là menu bottom hiển thị lại ngay lập tức.
+    LaunchedEffect(
+        isOverlayCovered,
+        isLiveCameraPageOpen,
+        showNotificationConfigPage,
+        showAboutPage,
+        showProductShowcasePage
+    ) {
+        if (isOverlayCovered ||
+            isLiveCameraPageOpen ||
+            showNotificationConfigPage ||
+            showAboutPage ||
+            showProductShowcasePage
+        ) {
+            bottomBarScrollState.show()
+        }
+    }
+
     // Callback ổn định (không tạo lambda mới mỗi lần recompose -> các tab con được skip)
     val currentOnNavigateToEventDetail by rememberUpdatedState(onNavigateToEventDetail)
     val onEventIdClick: (Int) -> Unit = remember { { id: Int -> currentOnNavigateToEventDetail(id) } }

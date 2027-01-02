@@ -679,6 +679,12 @@ private fun MobileLiveCameraScreen(
     LaunchedEffect(activeDetailTab, selectedCamera.camera.id, isFullscreen) {
         detailBottomBarScrollState.show(resetDepth = true)
     }
+    // Khi màn Chi tiết sự kiện mở phủ lên chi tiết Camera, hiện sẵn lại menu bottom để khi đóng sẽ thấy ngay
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive) {
+            detailBottomBarScrollState.show()
+        }
+    }
     LaunchedEffect(isDraggingDetailTab) {
         if (isDraggingDetailTab) {
             detailBottomBarScrollState.show()

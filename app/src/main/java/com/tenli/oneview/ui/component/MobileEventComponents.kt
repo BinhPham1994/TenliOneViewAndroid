@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -215,9 +216,18 @@ private const val LIST_THUMB_HEIGHT_PX = 236
 private const val GRID_IMAGE_WIDTH_PX = 800
 private const val GRID_IMAGE_HEIGHT_PX = 450
 
-/** Độ dày khung bounding box (px) vẽ trên ảnh Grid */
-private const val BOUNDING_BOX_STROKE_PX = 3.5f
+/** Độ dày & màu khung bounding box (px) đồng bộ với màn hình Chi tiết sự kiện */
+private const val BOUNDING_BOX_STROKE_PX = 4f
 private val BoundingBoxStroke = Stroke(width = BOUNDING_BOX_STROKE_PX)
+private val GridBoundingBoxPalette = listOf(
+    Color(0xFFFF4D4F),
+    Color(0xFF38DD0F),
+    Color(0xFF1890FF),
+    Color(0xFFFAAD14),
+    Color(0xFF13C2C2),
+    Color(0xFFEB2F96)
+)
+private const val GRID_BOTTOM_SCRIM_HEIGHT_FRACTION = 0.42f
 
 /** Chuỗi số 2 chữ số (00..59) tính sẵn cho bộ chọn giờ/phút (tránh String.format khi cuộn) */
 internal val TwoDigitNumbers = Array(60) { it.toString().padStart(2, '0') }
@@ -1254,13 +1264,29 @@ private fun EventGridCard(
     ) {
         VideoFrameImage(
             url = images.fullImageUrl,
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (boxes.isEmpty()) Modifier else Modifier.boundingBoxes(boxes)),
+            modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
             targetWidthPx = imageWidthPx,
             targetHeightPx = imageHeightPx
         )
+
+        // Lớp gradient tối đáy nằm DƯỚI khung bounding box để khung đỏ ở mép dưới (vd. biển số xe) không bị phủ đen làm mờ
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(GRID_BOTTOM_SCRIM_HEIGHT_FRACTION)
+                .background(GridBottomScrimBrush)
+        )
+
+        // Vẽ khung bounding box trên lớp gradient (và dưới chữ/badge) để độ rõ đồng nhất với màn Chi tiết sự kiện
+        if (boxes.isNotEmpty()) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .boundingBoxes(boxes)
+            )
+        }
 
         // Face crop overlay on TopEnd: co giãn tỉ lệ theo kích thước thẻ (tránh quá khổ trên thẻ cuộn ngang Trang chủ)
         val faceCropUrl = images.faceCropUrl
@@ -1304,12 +1330,11 @@ private fun EventGridCard(
             )
         }
 
-        // Bottom gradient overlay
+        // Bottom text/badge overlay (nằm trên khung bounding box để chữ luôn rõ nét)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(GridBottomScrimBrush)
                 .padding(top = spacing.space24, bottom = spacing.space8, start = spacing.space10, end = spacing.space10),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Bottom
@@ -1368,14 +1393,14 @@ private fun EventGridCard(
 /** Vẽ các khung bounding box (toạ độ chuẩn hoá 0..1) lên trên ảnh – chỉ chạy ở pha draw. */
 private fun Modifier.boundingBoxes(boxes: List<List<Float>>): Modifier = drawWithContent {
     drawContent()
-    boxes.forEach { boxArr ->
+    boxes.forEachIndexed { index, boxArr ->
         if (boxArr.size >= 4) {
             val minX = boxArr[0]
             val minY = boxArr[1]
             val maxX = boxArr[2]
             val maxY = boxArr[3]
             drawRect(
-                color = ErrorRed,
+                color = GridBoundingBoxPalette[index % GridBoundingBoxPalette.size],
                 topLeft = Offset(minX * size.width, minY * size.height),
                 size = Size((maxX - minX) * size.width, (maxY - minY) * size.height),
                 style = BoundingBoxStroke
