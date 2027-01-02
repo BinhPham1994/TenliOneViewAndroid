@@ -1322,7 +1322,6 @@ private fun HomeAiModuleEventsShelf(
                                     .height(cardHeight)
                                     .clip(cardShape)
                                     .background(colors.surface)
-                                    .border(spacing.borderMedium, colors.border, cardShape)
                                     .clickable(onClick = openModuleEvents)
                                     .padding(spacing.space10),
                                 horizontalAlignment = Alignment.CenterHorizontally,

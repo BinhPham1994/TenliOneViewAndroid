@@ -106,6 +106,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -180,6 +181,8 @@ import com.tenli.oneview.ui.features.event.uniqueKey
 import com.tenli.oneview.ui.features.home.TimeFilter
 import com.tenli.oneview.ui.features.main.CameraDetailBottomNavigation
 import com.tenli.oneview.ui.features.main.CameraDetailTab
+import com.tenli.oneview.ui.features.main.ScrollHideBottomBarContainer
+import com.tenli.oneview.ui.features.main.rememberScrollHideBottomBarState
 import com.tenli.oneview.ui.theme.BrandActiveNavDark
 import com.tenli.oneview.ui.theme.BrandLight
 import com.tenli.oneview.ui.theme.ErrorRed
@@ -667,6 +670,36 @@ private fun MobileLiveCameraScreen(
     val currentOnSetPlaybackPlaying by rememberUpdatedState(onSetPlaybackPlaying)
     val topBarHeightDp = spacing.topBarHeight
 
+    val detailBottomBarScrollState = rememberScrollHideBottomBarState(
+        minDepthFromTop = 280.dp,
+        hideThreshold = 240.dp
+    )
+    val isDetailBottomBarVisibleState by rememberUpdatedState(detailBottomBarScrollState.isVisible)
+
+    LaunchedEffect(activeDetailTab, selectedCamera.camera.id, isFullscreen) {
+        detailBottomBarScrollState.show(resetDepth = true)
+    }
+    LaunchedEffect(isDraggingDetailTab) {
+        if (isDraggingDetailTab) {
+            detailBottomBarScrollState.show()
+        }
+    }
+    LaunchedEffect(activeDetailTab, selectedCamera.camera.id) {
+        snapshotFlow {
+            when (activeDetailTab) {
+                CameraDetailTab.LIVE -> liveInfoScrollState.canScrollBackward
+                CameraDetailTab.PLAYBACK -> playbackListState.canScrollBackward
+                CameraDetailTab.EVENTS -> eventListState.canScrollBackward
+            }
+        }
+            .distinctUntilChanged()
+            .collect { canScrollBackward ->
+                if (!canScrollBackward) {
+                    detailBottomBarScrollState.show(resetDepth = true)
+                }
+            }
+    }
+
     val onBottomDetailTabClick: (CameraDetailTab) -> Unit = remember(scope, selectedCamera.camera.id) {
         { targetTab: CameraDetailTab ->
             if (targetTab != activeDetailTab) {
@@ -765,7 +798,9 @@ private fun MobileLiveCameraScreen(
                         return@awaitEachGesture
                     }
 
-                    val isInsideBottomNav = startY > heightPx - bottomNavExclusionPx
+                    val isInsideBottomNav = isDetailBottomBarVisibleState &&
+                        visibleDetailTabsState.size > 1 &&
+                        startY > heightPx - bottomNavExclusionPx
                     val isInsideEdgeBuffer = startX < edgeBufferPx || startX > widthPx - edgeBufferPx
                     val canSwipeHorizontal = !isInsideEdgeBuffer && !isInsideBottomNav && visibleDetailTabsState.size > 1
                     val isInsidePinnedTop = startY <= playerStageBottomY
@@ -1187,6 +1222,7 @@ private fun MobileLiveCameraScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .nestedScroll(detailBottomBarScrollState.nestedScrollConnection)
                         .clipToBounds()
                 ) {
                     OrderedCameraDetailTabs.forEach { tab ->
@@ -1287,26 +1323,25 @@ private fun MobileLiveCameraScreen(
             }
         }
 
-        // Menu bottom 3 tính năng của Camera: Trực tiếp | Xem lại | Sự kiện
-        if (!isFullscreen && visibleDetailTabs.size > 1) {
-            Box(
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                CameraDetailBottomNavigation(
-                    currentTab = activeDetailTab,
-                    onTabClick = onBottomDetailTabClick,
-                    onScrollToTop = { tab ->
-                        scope.launch {
-                            when (tab) {
-                                CameraDetailTab.PLAYBACK -> playbackListState.smoothScrollToTop(playbackTopSizes)
-                                CameraDetailTab.EVENTS -> eventListState.smoothScrollToTop(eventTopSizes)
-                                CameraDetailTab.LIVE -> Unit
-                            }
+        // Menu bottom 3 tính năng của Camera: Trực tiếp | Xem lại | Sự kiện (ẩn khi cuộn sâu, hiện lại khi cuộn lên)
+        ScrollHideBottomBarContainer(
+            visible = !isFullscreen && visibleDetailTabs.size > 1 && detailBottomBarScrollState.isVisible,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            CameraDetailBottomNavigation(
+                currentTab = activeDetailTab,
+                onTabClick = onBottomDetailTabClick,
+                onScrollToTop = { tab ->
+                    scope.launch {
+                        when (tab) {
+                            CameraDetailTab.PLAYBACK -> playbackListState.smoothScrollToTop(playbackTopSizes)
+                            CameraDetailTab.EVENTS -> eventListState.smoothScrollToTop(eventTopSizes)
+                            CameraDetailTab.LIVE -> Unit
                         }
-                    },
-                    visibleTabs = visibleDetailTabs
-                )
-            }
+                    }
+                },
+                visibleTabs = visibleDetailTabs
+            )
         }
 
         if (showEventFilterSheet) {

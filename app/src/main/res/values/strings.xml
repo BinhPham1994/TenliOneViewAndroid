@@ -202,7 +202,7 @@
     <string name="setting_ai_wizard">Hướng dẫn thiết lập AI</string>
 
     <string name="acc_personal_info">Thông tin cá nhân</string>
-    <string name="acc_password_security">Mật khẩu bảo mật</string>
+    <string name="acc_password_security">Đổi mật khẩu</string>
     <string name="acc_login_devices">Quản lý thiết bị đăng nhập</string>
     <string name="acc_login_history">Lịch sử đăng nhập</string>
     <string name="acc_delete_account">Xóa tài khoản</string>

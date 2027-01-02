@@ -125,6 +125,7 @@ class TenliApp : Application(), ImageLoaderFactory, Configuration.Provider {
      */
     fun runPostFirstFrameStartup() {
         if (!postFirstFrameStarted.compareAndSet(false, true)) return
+        ThemeManager.syncSystemNightModeIfNeeded(this)
         val hasSession = UserSession.accessToken.isNotEmpty() && UserSession.userData != null
         val shouldRunKeepAlive = hasSession &&
             runCatching { GlobalData.preferences.getBoolean(PREF_PUSH_NOTIFICATIONS_ENABLED, true) }

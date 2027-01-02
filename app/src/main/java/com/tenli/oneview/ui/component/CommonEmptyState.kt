@@ -1,6 +1,7 @@
 package com.tenli.oneview.ui.component
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -26,13 +28,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.tenli.oneview.ui.theme.LucideIcons
 import com.tenli.oneview.ui.theme.appColors
 import com.tenli.oneview.ui.theme.caption
 import com.tenli.oneview.ui.theme.spacing
 
 /** Độ mờ của icon trạng thái rỗng */
-private const val EMPTY_ICON_ALPHA = 0.68f
+private const val EMPTY_ICON_ALPHA = 0.72f
+private val EmptyTextMaxWidth = 260.dp
 
 private val MediaStagePillShape = RoundedCornerShape(50)
 
@@ -44,11 +48,14 @@ fun CommonEmptyState(
     subtitle: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    iconSize: Dp = MaterialTheme.spacing.iconRegular
+    iconSize: Dp = MaterialTheme.spacing.iconMedium
 ) {
     val spacing = MaterialTheme.spacing
     val colors = MaterialTheme.appColors
-    val badgeSize = (iconSize * 2.1f).coerceAtLeast(spacing.iconButtonLarge)
+    val badgeSize = (iconSize * 2.3f).coerceAtLeast(spacing.avatarLarge)
+    val badgeFill = colors.textMuted.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+    val badgeBorder = colors.textMuted.copy(alpha = if (colors.isDark) 0.18f else 0.10f)
+    val hasSubtitle = !subtitle.isNullOrBlank()
 
     Column(
         modifier = modifier
@@ -61,7 +68,8 @@ fun CommonEmptyState(
             modifier = Modifier
                 .size(badgeSize)
                 .clip(CircleShape)
-                .background(colors.controlBg),
+                .background(badgeFill)
+                .border(spacing.borderThin, badgeBorder, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -71,30 +79,32 @@ fun CommonEmptyState(
                 modifier = Modifier.size(iconSize)
             )
         }
-        Spacer(modifier = Modifier.height(spacing.space10))
+        Spacer(modifier = Modifier.height(spacing.space12))
         Text(
             text = text,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-            color = colors.textMuted,
-            textAlign = TextAlign.Center
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (hasSubtitle) FontWeight.Medium else FontWeight.Normal,
+            color = colors.textMuted.copy(alpha = if (hasSubtitle) 0.92f else 0.86f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = EmptyTextMaxWidth)
         )
-        if (!subtitle.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(spacing.space3))
+        if (hasSubtitle) {
+            Spacer(modifier = Modifier.height(spacing.space4))
             Text(
-                text = subtitle,
+                text = subtitle!!,
                 style = MaterialTheme.typography.caption,
-                color = colors.textMuted.copy(alpha = 0.78f),
-                textAlign = TextAlign.Center
+                color = colors.textMuted.copy(alpha = 0.72f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = EmptyTextMaxWidth)
             )
         }
         if (!actionLabel.isNullOrBlank() && onAction != null) {
-            Spacer(modifier = Modifier.height(spacing.space12))
+            Spacer(modifier = Modifier.height(spacing.space14))
             Box(
                 modifier = Modifier
                     .heightIn(min = spacing.buttonHeightSmall)
                     .clip(MediaStagePillShape)
-                    .background(colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.12f))
+                    .background(colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.10f))
                     .clickable(onClick = onAction)
                     .padding(horizontal = spacing.space16, vertical = spacing.space6),
                 contentAlignment = Alignment.Center
@@ -130,17 +140,28 @@ fun MediaStageEmptyState(
     val colors = MaterialTheme.appColors
     val onMedia = colors.onMedia
     val stageBg = if (forceDark) colors.mediaBg else colors.surface
-    val badgeBg = remember(forceDark, onMedia, colors.controlBg) {
-        if (forceDark) onMedia.copy(alpha = 0.10f) else colors.controlBg
+    val badgeBg = remember(forceDark, onMedia, colors.textMuted, colors.isDark) {
+        if (forceDark) {
+            onMedia.copy(alpha = 0.10f)
+        } else {
+            colors.textMuted.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+        }
+    }
+    val badgeBorder = remember(forceDark, onMedia, colors.textMuted, colors.isDark) {
+        if (forceDark) {
+            onMedia.copy(alpha = 0.12f)
+        } else {
+            colors.textMuted.copy(alpha = if (colors.isDark) 0.18f else 0.10f)
+        }
     }
     val iconTint = remember(forceDark, onMedia, colors.textMuted) {
         if (forceDark) onMedia.copy(alpha = EMPTY_ICON_ALPHA) else colors.textMuted.copy(alpha = EMPTY_ICON_ALPHA)
     }
     val titleColor = remember(forceDark, onMedia, colors.textMuted) {
-        if (forceDark) onMedia.copy(alpha = 0.78f) else colors.textMuted
+        if (forceDark) onMedia.copy(alpha = 0.78f) else colors.textMuted.copy(alpha = 0.86f)
     }
     val subtitleColor = remember(forceDark, onMedia, colors.textMuted) {
-        if (forceDark) onMedia.copy(alpha = 0.54f) else colors.textMuted.copy(alpha = 0.78f)
+        if (forceDark) onMedia.copy(alpha = 0.54f) else colors.textMuted.copy(alpha = 0.72f)
     }
     val actionBg = remember(forceDark, onMedia, colors.accent, colors.isDark) {
         if (forceDark) {
@@ -152,6 +173,7 @@ fun MediaStageEmptyState(
     val actionContentColor = remember(forceDark, onMedia, colors.activeContent) {
         if (forceDark) onMedia.copy(alpha = 0.92f) else colors.activeContent
     }
+    val hasSubtitle = !subtitle.isNullOrBlank()
 
     Column(
         modifier = modifier
@@ -163,34 +185,35 @@ fun MediaStageEmptyState(
     ) {
         Box(
             modifier = Modifier
-                .size(spacing.iconButtonLarge)
+                .size(spacing.space48)
                 .clip(CircleShape)
-                .background(badgeBg),
+                .background(badgeBg)
+                .border(spacing.borderThin, badgeBorder, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(spacing.iconSmallMedium)
+                modifier = Modifier.size(spacing.iconRegular)
             )
         }
 
-        Spacer(modifier = Modifier.height(spacing.space8))
+        Spacer(modifier = Modifier.height(spacing.space10))
 
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
+            fontWeight = if (hasSubtitle) FontWeight.Medium else FontWeight.Normal,
             color = titleColor,
             textAlign = TextAlign.Center,
             maxLines = 2
         )
 
-        if (!subtitle.isNullOrBlank()) {
+        if (hasSubtitle) {
             Spacer(modifier = Modifier.height(spacing.space3))
             Text(
-                text = subtitle,
+                text = subtitle!!,
                 style = MaterialTheme.typography.caption,
                 color = subtitleColor,
                 textAlign = TextAlign.Center,

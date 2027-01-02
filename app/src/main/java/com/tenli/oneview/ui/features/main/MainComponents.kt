@@ -3,6 +3,7 @@ package com.tenli.oneview.ui.features.main
 import android.graphics.BlurMaskFilter
 import android.graphics.Paint as FrameworkPaint
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -11,6 +12,10 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -36,6 +41,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +78,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -116,6 +124,137 @@ private const val NAV_ICON_DRAG_SCALE = 1.12f
 private const val NAV_ICON_SELECTED_SCALE = 1.04f
 /** Lực cản cao su khi kéo viên nang vượt mép (MobileLayout.vue lines 405-409) */
 private const val RUBBER_BAND_EXPONENT = 0.75f
+
+// --- Ẩn / hiện menu bottom theo thao tác cuộn dọc ---
+private val DefaultBottomBarMinDepthFromTop = 420.dp
+private val DefaultBottomBarHideThreshold = 320.dp
+private val DefaultBottomBarShowThreshold = 36.dp
+private val BottomBarDirectionJitterThreshold = 20.dp
+private const val BOTTOM_BAR_SHOW_DURATION_MS = 260
+private const val BOTTOM_BAR_HIDE_DURATION_MS = 220
+private const val BOTTOM_BAR_FADE_IN_MS = 180
+private const val BOTTOM_BAR_FADE_OUT_MS = 160
+private val BottomBarShowEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+private val BottomBarHideEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+
+/**
+ * Trạng thái tự động ẩn thanh điều hướng dưới khi người dùng cuộn xuống đủ dài:
+ * - Chỉ ẩn khi đã rời khỏi đầu trang ít nhất [minDepthFromTopPx] VÀ kéo xuống liên tục đủ [hideThresholdPx]
+ *   (tránh ẩn sớm khi mới cuộn nhẹ 1 đoạn hoặc trên trang ngắn).
+ * - Hiện lại ngay khi cuộn ngược lên [showThresholdPx] hoặc quay về đầu trang.
+ * - Dùng `onPostScroll` nên tự bỏ qua cuộn ngang, pull-to-refresh và danh sách ngắn không cuộn được.
+ */
+@Stable
+class ScrollHideBottomBarState(
+    private val minDepthFromTopPx: Float,
+    private val hideThresholdPx: Float,
+    private val showThresholdPx: Float,
+    private val directionJitterPx: Float
+) {
+    var isVisible by mutableStateOf(true)
+        private set
+
+    private var estimatedScrollOffsetPx = 0f
+    private var accumulatedDownPx = 0f
+    private var accumulatedUpPx = 0f
+
+    fun show(resetDepth: Boolean = false) {
+        if (resetDepth) {
+            estimatedScrollOffsetPx = 0f
+        }
+        accumulatedDownPx = 0f
+        accumulatedUpPx = 0f
+        if (!isVisible) {
+            isVisible = true
+        }
+    }
+
+    val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource
+        ): Offset {
+            val dy = consumed.y
+            if (dy < 0f) {
+                // Cuộn nội dung xuống dưới (ngón tay kéo lên)
+                val downDelta = -dy
+                estimatedScrollOffsetPx += downDelta
+                accumulatedDownPx += downDelta
+                if (isVisible) {
+                    accumulatedUpPx = 0f
+                    if (estimatedScrollOffsetPx >= minDepthFromTopPx && accumulatedDownPx >= hideThresholdPx) {
+                        isVisible = false
+                        accumulatedDownPx = 0f
+                    }
+                } else if (accumulatedDownPx >= directionJitterPx) {
+                    accumulatedUpPx = 0f
+                }
+            } else if (dy > 0f) {
+                // Cuộn nội dung lên trên (ngón tay kéo xuống)
+                estimatedScrollOffsetPx = (estimatedScrollOffsetPx - dy).coerceAtLeast(0f)
+                accumulatedUpPx += dy
+                if (!isVisible) {
+                    accumulatedDownPx = 0f
+                    if (accumulatedUpPx >= showThresholdPx || estimatedScrollOffsetPx < minDepthFromTopPx * 0.5f) {
+                        isVisible = true
+                        accumulatedUpPx = 0f
+                    }
+                } else if (accumulatedUpPx >= directionJitterPx) {
+                    accumulatedDownPx = 0f
+                }
+            }
+            return Offset.Zero
+        }
+    }
+}
+
+@Composable
+fun rememberScrollHideBottomBarState(
+    minDepthFromTop: Dp = DefaultBottomBarMinDepthFromTop,
+    hideThreshold: Dp = DefaultBottomBarHideThreshold,
+    showThreshold: Dp = DefaultBottomBarShowThreshold
+): ScrollHideBottomBarState {
+    val density = LocalDensity.current
+    val minDepthPx = with(density) { minDepthFromTop.toPx() }
+    val hidePx = with(density) { hideThreshold.toPx() }
+    val showPx = with(density) { showThreshold.toPx() }
+    val jitterPx = with(density) { BottomBarDirectionJitterThreshold.toPx() }
+    return remember(minDepthPx, hidePx, showPx, jitterPx) {
+        ScrollHideBottomBarState(
+            minDepthFromTopPx = minDepthPx,
+            hideThresholdPx = hidePx,
+            showThresholdPx = showPx,
+            directionJitterPx = jitterPx
+        )
+    }
+}
+
+@Composable
+fun ScrollHideBottomBarContainer(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = slideInVertically(
+            animationSpec = tween(durationMillis = BOTTOM_BAR_SHOW_DURATION_MS, easing = BottomBarShowEasing),
+            initialOffsetY = { fullHeight -> fullHeight + (fullHeight / 4) }
+        ) + fadeIn(
+            animationSpec = tween(durationMillis = BOTTOM_BAR_FADE_IN_MS)
+        ),
+        exit = slideOutVertically(
+            animationSpec = tween(durationMillis = BOTTOM_BAR_HIDE_DURATION_MS, easing = BottomBarHideEasing),
+            targetOffsetY = { fullHeight -> fullHeight + (fullHeight / 4) }
+        ) + fadeOut(
+            animationSpec = tween(durationMillis = BOTTOM_BAR_FADE_OUT_MS)
+        )
+    ) {
+        content()
+    }
+}
 
 enum class CameraDetailTab {
     LIVE,

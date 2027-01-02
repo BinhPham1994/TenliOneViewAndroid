@@ -97,6 +97,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -143,6 +144,7 @@ import com.tenli.oneview.ui.component.MobileNativeBottomSheet
 import com.tenli.oneview.ui.component.MobileOverlayHostState
 import com.tenli.oneview.ui.component.MobileSectionHeader
 import com.tenli.oneview.ui.component.MobileTopBar
+import com.tenli.oneview.ui.component.MobileTopPopupManager
 import com.tenli.oneview.ui.component.SheetActionButtons
 import com.tenli.oneview.ui.component.WaveDotsLoading
 import com.tenli.oneview.ui.component.rememberIsEnglish
@@ -209,6 +211,7 @@ private const val SWIPE_HORIZONTAL_DOMINANCE = 1.45f
 // --- Cuộn về đầu danh sách ---
 private const val SCROLL_TO_TOP_JUMP_THRESHOLD = 12
 private const val SCROLL_TO_TOP_JUMP_TARGET = 8
+private const val EXIT_BACK_CONFIRM_WINDOW_MS = 5000L
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -235,6 +238,7 @@ fun MainScreen(
     val haptic = LocalHapticFeedback.current
     val saveableStateHolder = rememberSaveableStateHolder()
     var showBottomBar by remember { mutableStateOf(true) }
+    val bottomBarScrollState = rememberScrollHideBottomBarState()
     var showNotificationConfigPage by remember { mutableStateOf(false) }
     var showAboutPage by remember { mutableStateOf(false) }
     var showProductShowcasePage by remember { mutableStateOf(false) }
@@ -284,6 +288,7 @@ fun MainScreen(
 
     LaunchedEffect(uiState.currentTab, visibleMainTabs) {
         val targetTab = uiState.currentTab
+        bottomBarScrollState.show(resetDepth = true)
         if (targetTab !in mountedTabs) {
             mountedTabs = mountedTabs + targetTab
         }
@@ -366,7 +371,32 @@ fun MainScreen(
 
     val currentTabState by rememberUpdatedState(uiState.currentTab)
     val showBottomBarState by rememberUpdatedState(showBottomBar)
+    val isBottomBarScrollVisibleState by rememberUpdatedState(bottomBarScrollState.isVisible)
     val showNotificationConfigPageState by rememberUpdatedState(showNotificationConfigPage)
+
+    // Đảm bảo thanh menu dưới luôn hiện lại khi kéo chuyển tab hoặc khi danh sách tab hiện tại quay về đỉnh / rỗng
+    LaunchedEffect(isDraggingTab) {
+        if (isDraggingTab) {
+            bottomBarScrollState.show()
+        }
+    }
+    LaunchedEffect(uiState.currentTab) {
+        snapshotFlow {
+            when (uiState.currentTab) {
+                MainTab.Home -> homeListState.canScrollBackward
+                MainTab.Event -> eventListState.canScrollBackward
+                MainTab.Dashboard -> dashboardListState.canScrollBackward
+                MainTab.Monitor -> monitorGridState.canScrollBackward
+                MainTab.Setting -> settingListState.canScrollBackward
+            }
+        }
+            .distinctUntilChanged()
+            .collect { canScrollBackward ->
+                if (!canScrollBackward) {
+                    bottomBarScrollState.show(resetDepth = true)
+                }
+            }
+    }
     val showAboutPageState by rememberUpdatedState(showAboutPage)
     val showProductShowcasePageState by rememberUpdatedState(showProductShowcasePage)
     val isLiveCameraPageOpenState by rememberUpdatedState(isLiveCameraPageOpen)
@@ -508,6 +538,36 @@ fun MainScreen(
         switchToTab(MainTab.Home, false)
     }
 
+    // Khi đang ở Trang chủ, ấn Back lần 1 hiện thông báo xác nhận; ấn Back lần 2 trong 5 giây để thoát app
+    val isEn = rememberIsEnglish()
+    var exitConfirmPending by remember { mutableStateOf(false) }
+    val isHomeExitBackEnabled = isHomeActive &&
+        showBottomBar &&
+        !isLiveCameraPageOpen &&
+        !overlayHostState.hasOverlays
+
+    LaunchedEffect(exitConfirmPending) {
+        if (exitConfirmPending) {
+            delay(EXIT_BACK_CONFIRM_WINDOW_MS)
+            exitConfirmPending = false
+        }
+    }
+
+    LaunchedEffect(isHomeExitBackEnabled) {
+        if (!isHomeExitBackEnabled && exitConfirmPending) {
+            exitConfirmPending = false
+            MobileTopPopupManager.dismiss()
+        }
+    }
+
+    BackHandler(enabled = isHomeExitBackEnabled && !exitConfirmPending) {
+        exitConfirmPending = true
+        MobileTopPopupManager.info(
+            text = if (isEn) "Press back again to exit" else "Ấn Back thêm 1 lần nữa để thoát",
+            durationMs = EXIT_BACK_CONFIRM_WINDOW_MS
+        )
+    }
+
     // Khi đang mở màn hình Cấu hình thông báo, Giới thiệu hoặc Có thể bạn quan tâm, ấn Back sẽ trượt đóng màn hình này
     BackHandler(enabled = showNotificationConfigPage) {
         showNotificationConfigPage = false
@@ -564,6 +624,9 @@ fun MainScreen(
                                         coords.isAttached && coords.boundsInRoot().contains(touchInRoot)
                                     }
 
+                            val isInBottomNavZone = isBottomBarScrollVisibleState &&
+                                startY > heightPx - bottomNavExclusionPx
+
                             // Ignore touches near screen left/right edges for system back gesture,
                             // or in the bottom navigation bar zone, or in Home's horizontal events carousel,
                             // or when video is in fullscreen
@@ -576,7 +639,7 @@ fun MainScreen(
                                 isInHomeCarousel ||
                                 startX < edgeBufferPx ||
                                 startX > widthPx - edgeBufferPx ||
-                                startY > heightPx - bottomNavExclusionPx
+                                isInBottomNavZone
                             ) {
                                 return@awaitEachGesture
                             }
@@ -927,6 +990,7 @@ fun MainScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = innerPadding.calculateTopPadding())
+                        .nestedScroll(bottomBarScrollState.nestedScrollConnection)
                         .zIndex(1f)
                 ) {
                     OrderedMainTabs.forEach { tab ->
@@ -1026,19 +1090,18 @@ fun MainScreen(
                     }
                 }
 
-                if (showBottomBar) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .zIndex(10f)
-                    ) {
-                        MainBottomNavigation(
-                            currentTab = uiState.currentTab,
-                            onTabClick = onBottomTabClick,
-                            onScrollToTop = scrollTabToTop,
-                            visibleTabs = visibleMainTabs
-                        )
-                    }
+                ScrollHideBottomBarContainer(
+                    visible = showBottomBar && bottomBarScrollState.isVisible,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .zIndex(10f)
+                ) {
+                    MainBottomNavigation(
+                        currentTab = uiState.currentTab,
+                        onTabClick = onBottomTabClick,
+                        onScrollToTop = scrollTabToTop,
+                        visibleTabs = visibleMainTabs
+                    )
                 }
 
                 // Full-screen Live Camera Sheet sliding up from bottom & supporting drag-down to dismiss at zIndex(30f)

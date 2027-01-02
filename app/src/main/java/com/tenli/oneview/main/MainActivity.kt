@@ -83,6 +83,7 @@ import com.tenli.oneview.ui.navigation.AppNavigation
 import com.tenli.oneview.ui.navigation.PendingEventNav
 import com.tenli.oneview.ui.theme.LucideIcons
 import com.tenli.oneview.ui.theme.TenliAIoTTheme
+import com.tenli.oneview.ui.theme.ThemeManager
 import com.tenli.oneview.ui.theme.appColors
 import com.tenli.oneview.ui.theme.spacing
 import com.tenli.oneview.ui.utils.LocaleManager
@@ -279,7 +280,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(LocaleManager.updateResources(newBase))
+        val localizedContext = LocaleManager.updateResources(newBase)
+        super.attachBaseContext(ThemeManager.applyToBaseContext(localizedContext))
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -201,7 +201,7 @@
     <string name="setting_ai_wizard">AI Setup Wizard</string>
 
     <string name="acc_personal_info">Personal Information</string>
-    <string name="acc_password_security">Security Password</string>
+    <string name="acc_password_security">Change password</string>
     <string name="acc_login_devices">Logged Devices</string>
     <string name="acc_login_history">Login History</string>
     <string name="acc_delete_account">Delete Account</string>

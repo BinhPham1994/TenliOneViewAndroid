@@ -18,11 +18,11 @@
         <DialogSelection />
       </SelectionState>
       <SelectionState runConfigName="main">
-        <option name="selectionMode" value="DROPDOWN" />
-        <DropdownSelection timestamp="2026-12-06T14:35:14.742892Z">
+        <option name="selectionMode" value="DIALOG" />
+        <DropdownSelection timestamp="2027-01-02T14:27:25.141683Z">
           <Target type="DEFAULT_BOOT">
             <handle>
-              <DeviceId pluginId="PhysicalDevice" identifier="serial=WKMZZHOFH6J74PTO" />
+              <DeviceId pluginId="LocalEmulator" identifier="path=/Users/vung/.android/avd/Pixel_10_Pro_XL_2.avd" />
             </handle>
           </Target>
         </DropdownSelection>
@@ -30,12 +30,12 @@
           <targets>
             <Target type="DEFAULT_BOOT">
               <handle>
-                <DeviceId pluginId="LocalEmulator" identifier="path=/Users/vung/.android/avd/Pixel_10_Pro_XL_2.avd" />
+                <DeviceId pluginId="PhysicalDevice" identifier="serial=WKMZZHOFH6J74PTO" />
               </handle>
             </Target>
             <Target type="DEFAULT_BOOT">
               <handle>
-                <DeviceId pluginId="PhysicalDevice" identifier="serial=WKMZZHOFH6J74PTO" />
+                <DeviceId pluginId="LocalEmulator" identifier="path=/Users/vung/.android/avd/Pixel_10_Pro_XL_2.avd" />
               </handle>
             </Target>
           </targets>
